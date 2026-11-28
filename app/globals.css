@@ -1,0 +1,51 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body {
+  background: #F5F6F8;
+  color: #1B2430;
+}
+
+.report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.report-table th, .report-table td {
+  padding: 4px 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+.report-table th {
+  text-align: right;
+  font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif;
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #3C4859;
+  border-bottom: 2px solid #1B2430;
+}
+.report-table td:first-child, .report-table th:first-child {
+  text-align: left;
+}
+.report-table tr.section-total td {
+  font-weight: 700;
+  border-top: 1px solid #1B2430;
+  border-bottom: 1px solid #1B2430;
+}
+.report-table tr.grand-total td {
+  font-weight: 800;
+  border-top: 3px double #1B2430;
+  border-bottom: 3px double #1B2430;
+}
+.neg { color: #B23A34; }
+.pos { color: #2E7D5B; }
+@media print {
+  aside { display: none !important; }
+  .no-print { display: none !important; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
