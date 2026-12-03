@@ -1,5 +1,7 @@
 'use server';
 
+import { isFullAccess } from '@/lib/access';
+
 import { createClient, getProfile } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 
@@ -9,7 +11,7 @@ export async function updateRoomStatus(roomId: string, oldStatus: string, newSta
   // Only Housekeeping staff (or Admin, for oversight) may change room status.
   // Front Office, F&B, and Finance can view the board but not edit it — matches
   // standard hotel SOP where cleanliness status is owned by Housekeeping.
-  if (!profile || (profile.role !== 'housekeeping' && profile.role !== 'admin')) {
+  if (!profile || (profile.role !== 'housekeeping' && !isFullAccess(profile.role))) {
     throw new Error('Hanya staf Housekeeping atau Admin yang boleh mengubah status kamar.');
   }
 

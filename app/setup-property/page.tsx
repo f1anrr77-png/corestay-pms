@@ -2,11 +2,10 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
+import { setupPropertyAction } from '@/lib/auth/actions';
 
 export default function SetupPropertyPage() {
   const router = useRouter();
-  const supabase = createClient();
 
   const [propertyName, setPropertyName] = useState('');
   const [logoFile, setLogoFile] = useState<File | null>(null);
@@ -25,36 +24,17 @@ export default function SetupPropertyPage() {
     setError(null);
     setLoading(true);
 
-    const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
-      setError('Sesi login tidak ditemukan. Silakan login ulang.');
-      setLoading(false);
-      return;
-    }
+    const fd = new FormData();
+    fd.set('property_name', propertyName);
+    if (logoFile) fd.set('logo', logoFile);
 
-    let logoUrl: string | null = null;
-    if (logoFile) {
-      const path = `${userData.user.id}/logo-${Date.now()}.${logoFile.name.split('.').pop()}`;
-      const { error: uploadError } = await supabase.storage.from('property-logos').upload(path, logoFile);
-      if (!uploadError) {
-        const { data: publicUrlData } = supabase.storage.from('property-logos').getPublicUrl(path);
-        logoUrl = publicUrlData.publicUrl;
-      }
-    }
-
-    const { error: rpcError } = await supabase.rpc('register_property', {
-      p_name: propertyName,
-      p_logo_url: logoUrl
-    });
-
+    const res = await setupPropertyAction(fd);
     setLoading(false);
-
-    if (rpcError) {
-      setError(rpcError.message);
+    if (res.error) {
+      setError(res.error);
       return;
     }
-
-    router.push('/dashboard');
+    router.push('/beranda');
     router.refresh();
   }
 

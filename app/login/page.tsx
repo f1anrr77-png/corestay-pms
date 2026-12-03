@@ -3,11 +3,10 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
-import { createClient } from '@/lib/supabase/client';
+import { loginAction } from '@/lib/auth/actions';
 
 export default function LoginPage() {
   const router = useRouter();
-  const supabase = createClient();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -17,13 +16,13 @@ export default function LoginPage() {
     e.preventDefault();
     setError(null);
     setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const res = await loginAction(email, password);
     setLoading(false);
-    if (error) {
-      setError('Email atau password salah.');
+    if (res.error) {
+      setError(res.error);
       return;
     }
-    router.push('/dashboard');
+    router.push('/beranda');
     router.refresh();
   }
 
