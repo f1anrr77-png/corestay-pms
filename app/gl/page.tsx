@@ -164,18 +164,9 @@ export default async function GLPage() {
                   <td className="px-4 py-2">
                     <details>
                       <summary className="cursor-pointer list-none">{e.entry_date}</summary>
-                      <form action={updateJournalLine.bind(null, e.id)} className="mt-2 space-y-1 bg-mist p-2 rounded w-64">
-                        <input type="date" name="entry_date" defaultValue={e.entry_date} className="w-full border border-line rounded px-2 py-1 text-xs" />
-                        <input name="description" defaultValue={e.description} className="w-full border border-line rounded px-2 py-1 text-xs" />
-                        <div className="flex gap-1">
-                          <input type="number" name="debit" defaultValue={e.debit} placeholder="Debit" className="w-1/2 border border-line rounded px-2 py-1 text-xs" />
-                          <input type="number" name="credit" defaultValue={e.credit} placeholder="Kredit" className="w-1/2 border border-line rounded px-2 py-1 text-xs" />
-                        </div>
-                        <button className="text-xs bg-ink text-white px-2 py-1 rounded font-semibold">Simpan</button>
-                      </form>
-                      <form action={deleteJournalLine.bind(null, e.id)} className="mt-1">
-                        <button className="text-xs text-bad underline">Hapus baris ini</button>
-                      </form>
+                      <div className="mt-2 bg-mist p-2 rounded w-64 text-xs text-slate-600">
+                        Posted journal bersifat immutable. Koreksi wajib melalui reversal dengan alasan audit.
+                      </div>
                     </details>
                   </td>
                   <td className="px-4 py-2">{e.gl_accounts?.code} — {e.gl_accounts?.name}</td>

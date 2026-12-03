@@ -3,10 +3,11 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
-import { registerAction } from '@/lib/auth/actions';
+import { createClient } from '@/lib/supabase/client';
 
 export default function RegisterPage() {
   const router = useRouter();
+  const supabase = createClient();
 
   const [propertyName, setPropertyName] = useState('');
   const [fullName, setFullName] = useState('');
@@ -16,6 +17,7 @@ export default function RegisterPage() {
   const [logoPreview, setLogoPreview] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState(false);
 
   function handleLogoChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] ?? null;
@@ -28,21 +30,70 @@ export default function RegisterPage() {
     setError(null);
     setLoading(true);
 
-    const fd = new FormData();
-    fd.set('property_name', propertyName);
-    fd.set('full_name', fullName);
-    fd.set('email', email);
-    fd.set('password', password);
-    if (logoFile) fd.set('logo', logoFile);
+    const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+      email,
+      password,
+      options: { data: { full_name: fullName } }
+    });
 
-    const res = await registerAction(fd);
-    setLoading(false);
-    if (res.error) {
-      setError(res.error);
+    if (signUpError) {
+      setError(signUpError.message);
+      setLoading(false);
       return;
     }
-    router.push('/beranda');
+
+    // If Supabase requires email confirmation, there is no active session yet.
+    if (!signUpData.session) {
+      setPendingConfirm(true);
+      setLoading(false);
+      return;
+    }
+
+    await finishPropertySetup();
+  }
+
+  async function finishPropertySetup() {
+    let logoUrl: string | null = null;
+
+    if (logoFile) {
+      const { data: userData } = await supabase.auth.getUser();
+      const path = `${userData.user?.id}/logo-${Date.now()}.${logoFile.name.split('.').pop()}`;
+      const { error: uploadError } = await supabase.storage.from('property-logos').upload(path, logoFile);
+      if (!uploadError) {
+        const { data: publicUrlData } = supabase.storage.from('property-logos').getPublicUrl(path);
+        logoUrl = publicUrlData.publicUrl;
+      }
+    }
+
+    const { error: rpcError } = await supabase.rpc('register_property', {
+      p_name: propertyName,
+      p_logo_url: logoUrl
+    });
+
+    setLoading(false);
+
+    if (rpcError) {
+      setError(`Akun dibuat, tapi properti gagal disimpan: ${rpcError.message}. Coba lengkapi lagi di halaman Setup Properti setelah login.`);
+      return;
+    }
+
+    router.push('/dashboard');
     router.refresh();
+  }
+
+  if (pendingConfirm) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-ink px-4">
+        <div className="w-full max-w-sm bg-white rounded-lg p-6 shadow-xl text-center">
+          <div className="text-3xl mb-3">📧</div>
+          <h1 className="font-display text-lg text-ink mb-2">Cek Email Anda</h1>
+          <p className="text-sm text-slate mb-4">
+            Kami sudah mengirim link konfirmasi ke <strong>{email}</strong>. Setelah konfirmasi, login lalu lengkapi data properti Anda di halaman Setup Properti.
+          </p>
+          <a href="/login" className="text-sm font-semibold text-ink underline">Ke halaman Login</a>
+        </div>
+      </div>
+    );
   }
 
   return (

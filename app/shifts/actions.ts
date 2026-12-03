@@ -49,7 +49,7 @@ export async function recordPayment(formData: FormData) {
   if (amount <= 0) throw new Error('Nominal pembayaran harus lebih dari 0.');
   if (!shiftId) throw new Error('Shift wajib dipilih sebelum mencatat pembayaran.');
 
-  const { error } = await supabase.from('payments').insert({
+  const { data: payment, error } = await supabase.from('payments').insert({
     reservation_id: String(formData.get('reservation_id')) || null,
     shift_id: shiftId,
     amount,
@@ -57,14 +57,15 @@ export async function recordPayment(formData: FormData) {
     received_by: user?.id,
     notes: String(formData.get('notes') || '')
   });
-  if (error) throw new Error(`Gagal simpan pembayaran: ${error.message}`);
+  if (error || !payment) throw new Error(`Gagal simpan pembayaran: ${error?.message ?? 'data pembayaran tidak tersedia'}`);
 
   await postPaymentToGL(supabase, {
     amount,
     method,
     date: today,
     description: `Pembayaran tamu (${method})`,
-    postedBy: user?.id ?? null
+    postedBy: user?.id ?? null,
+    sourceRef: `PAY-${payment.id}`
   });
 
   revalidatePath('/shifts');

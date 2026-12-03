@@ -1,18 +1,11 @@
 import { createClient, getProfile } from '@/lib/supabase/server';
 import Sidebar from '@/components/Sidebar';
 
-function rp(n: any) {
-  return `Rp ${Math.round(Number(n ?? 0)).toLocaleString('id-ID')}`;
-}
-const METHOD_META: Record<string, string> = {
-  cash: '💵 Cash', card: '💳 Kartu', bank_transfer: '🏦 Transfer',
-  city_ledger: '📇 City Ledger', ewallet: '📱 E-Wallet', qris: '📷 QRIS'
-};
+function rp(n: any) { return `Rp ${Math.round(Number(n ?? 0)).toLocaleString('id-ID')}`; }
 
-export default async function ClerkAccountabilityPage({ searchParams }: { searchParams: { start?: string; end?: string } }) {
+export default async function ClerkAccountabilityReportPage({ searchParams }: { searchParams: { start?: string; end?: string } }) {
   const profile = await getProfile();
   const supabase = createClient();
-
   const today = new Date().toISOString().slice(0, 10);
   const start = searchParams?.start || today;
   const end = searchParams?.end || today;
@@ -23,70 +16,71 @@ export default async function ClerkAccountabilityPage({ searchParams }: { search
     .gte('transaction_date', start)
     .lte('transaction_date', end);
 
-  type Row = { id: string; name: string; total: number; count: number; byMethod: Record<string, number> };
-  const byClerk = new Map<string, Row>();
-  for (const p of (payments ?? []) as any[]) {
+  const { data: shifts } = await supabase
+    .from('shifts')
+    .select('cashier_id, opening_cash, closing_cash, status, profiles(full_name)')
+    .gte('opened_at', start)
+    .lte('opened_at', end + 'T23:59:59');
+
+  type ClerkTotal = { name: string; byMethod: Record<string, number>; total: number; shiftsCount: number; variance: number };
+  const byClerk: Record<string, ClerkTotal> = {};
+
+  for (const p of payments ?? []) {
     const id = p.received_by ?? 'unknown';
-    if (!byClerk.has(id)) byClerk.set(id, { id, name: p.profiles?.full_name ?? 'Tidak diketahui', total: 0, count: 0, byMethod: {} });
-    const row = byClerk.get(id)!;
-    row.total += Number(p.amount);
-    row.count += 1;
-    row.byMethod[p.method] = (row.byMethod[p.method] || 0) + Number(p.amount);
+    const name = (p as any).profiles?.full_name ?? 'Tidak diketahui';
+    if (!byClerk[id]) byClerk[id] = { name, byMethod: {}, total: 0, shiftsCount: 0, variance: 0 };
+    byClerk[id].byMethod[p.method] = (byClerk[id].byMethod[p.method] || 0) + Number(p.amount);
+    byClerk[id].total += Number(p.amount);
   }
-  const clerks = Array.from(byClerk.values()).sort((a, b) => b.total - a.total);
-  const grandTotal = clerks.reduce((s, c) => s + c.total, 0);
+
+  for (const s of shifts ?? []) {
+    const id = s.cashier_id;
+    const name = (s as any).profiles?.full_name ?? 'Tidak diketahui';
+    if (!byClerk[id]) byClerk[id] = { name, byMethod: {}, total: 0, shiftsCount: 0, variance: 0 };
+    byClerk[id].shiftsCount += 1;
+  }
+
+  const clerks = Object.values(byClerk).sort((a, b) => b.total - a.total);
 
   return (
     <div className="flex">
       <Sidebar role={profile?.role ?? 'front_office'} fullName={profile?.full_name ?? ''} property={(profile as any)?.properties ?? null} />
       <main className="flex-1 p-8 max-w-4xl">
         <h1 className="font-display text-2xl text-ink mb-1">🧑‍💼 Clerk Accountability Report</h1>
-        <p className="text-slate text-sm mb-6">Pertanggungjawaban penerimaan kas per petugas kasir, lintas shift, pada periode terpilih.</p>
+        <p className="text-slate text-sm mb-6">Pertanggungjawaban kas per kasir/petugas — untuk rekonsiliasi & audit internal</p>
 
-        <form method="get" className="flex gap-3 items-end mb-6 bg-white border border-line rounded-lg p-4">
-          <div>
-            <label className="text-xs text-slate block mb-1">Dari Tanggal</label>
-            <input type="date" name="start" defaultValue={start} className="border border-line rounded px-3 py-2 text-sm" />
-          </div>
-          <div>
-            <label className="text-xs text-slate block mb-1">Sampai Tanggal</label>
-            <input type="date" name="end" defaultValue={end} className="border border-line rounded px-3 py-2 text-sm" />
-          </div>
+        <form method="get" className="flex gap-2 mb-6">
+          <input type="date" name="start" defaultValue={start} className="border border-line rounded px-3 py-2 text-sm" />
+          <input type="date" name="end" defaultValue={end} className="border border-line rounded px-3 py-2 text-sm" />
           <button className="bg-ink text-white text-sm px-4 py-2 rounded font-semibold">Tampilkan</button>
         </form>
 
-        <div className="bg-white rounded-lg border border-line p-4 mb-6 inline-block">
-          <div className="text-xs text-slate uppercase font-semibold">Total Diterima Semua Petugas</div>
-          <div className="text-2xl font-display text-brass mt-1">{rp(grandTotal)}</div>
-        </div>
-
-        <div className="space-y-4">
-          {clerks.map((c) => (
-            <div key={c.id} className="bg-white rounded-lg border border-line overflow-hidden">
-              <div className="px-4 py-3 font-semibold text-sm text-ink bg-mist flex justify-between">
-                <span>👤 {c.name}</span>
-                <span className="text-xs text-slate font-normal">{c.count} transaksi</span>
-              </div>
-              <table className="w-full text-sm">
-                <tbody>
-                  {Object.entries(c.byMethod).sort((a, b) => b[1] - a[1]).map(([m, amt]) => (
-                    <tr key={m} className="border-t border-line">
-                      <td className="px-4 py-1.5 text-slate">{METHOD_META[m] ?? m}</td>
-                      <td className="px-4 py-1.5 text-right">{rp(amt)}</td>
-                    </tr>
-                  ))}
-                  <tr className="border-t-2 border-ink font-bold">
-                    <td className="px-4 py-2">TOTAL</td>
-                    <td className="px-4 py-2 text-right">{rp(c.total)}</td>
-                  </tr>
-                </tbody>
-              </table>
+        {clerks.map((c, idx) => (
+          <div key={idx} className="bg-white rounded-lg border border-line p-5 mb-4">
+            <div className="flex justify-between items-center mb-3">
+              <h2 className="font-semibold text-ink">{c.name}</h2>
+              <span className="text-xs text-slate">{c.shiftsCount} shift</span>
             </div>
-          ))}
-          {clerks.length === 0 && (
-            <div className="bg-white rounded-lg border border-line p-8 text-center text-slate text-sm">Tidak ada penerimaan kas pada periode ini.</div>
-          )}
-        </div>
+            <table className="w-full text-xs mb-2">
+              <tbody className="divide-y divide-line">
+                {Object.entries(c.byMethod).map(([m, amt]) => (
+                  <tr key={m}><td className="py-1.5 capitalize text-slate">{m.replace('_', ' ')}</td><td className="py-1.5 text-right font-medium">{rp(amt)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="border-t border-line pt-2 flex justify-between text-sm font-semibold">
+              <span>Total Diterima</span><span className="text-brass">{rp(c.total)}</span>
+            </div>
+          </div>
+        ))}
+
+        {clerks.length === 0 && (
+          <div className="bg-white rounded-lg border border-line p-8 text-center text-slate text-sm">Tidak ada transaksi di rentang ini.</div>
+        )}
+
+        <p className="text-xs text-slate mt-2">
+          Catatan: rekonsiliasi selisih kas fisik per shift (expected vs actual) ada di menu <b>FO Cash Report</b> per shift individual.
+        </p>
       </main>
     </div>
   );

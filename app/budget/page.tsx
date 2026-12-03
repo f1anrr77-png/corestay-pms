@@ -30,20 +30,11 @@ export default async function BudgetPage() {
     .eq('year', year)
     .eq('month', month);
 
-  // TYPE FIX: sebelumnya Map dibuat dari array tuple yang tipenya tidak jelas
-  // sehingga budgetMap.get() bertipe unknown dan gagal compile di defaultValue.
-  // Sekarang Map diberi tipe eksplisit <string, number> dan diisi dengan forEach.
-  const budgetMap = new Map<string, number>();
-  ((existingBudgets ?? []) as any[]).forEach((b: any) => {
-    budgetMap.set(String(b.metric_code), Number(b.monthly_budget ?? 0));
-  });
+  const budgetMap = new Map((existingBudgets ?? []).map((b: any) => [b.metric_code, b.monthly_budget]));
 
-  const allMetrics: { code: string; label: string }[] = [
+  const allMetrics = [
     ...STAT_METRICS,
-    ...((revenueAccounts ?? []) as any[]).map((a: any) => ({
-      code: String(a.code),
-      label: `${a.department} — ${a.name}`
-    }))
+    ...(revenueAccounts ?? []).map((a: any) => ({ code: a.code, label: `${a.department} — ${a.name}` }))
   ];
 
   return (

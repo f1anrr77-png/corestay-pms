@@ -74,16 +74,7 @@ export default async function FolioPage({ params }: { params: { reservationId: s
   const lengthOfStay = reservation
     ? Math.max(1, Math.round((new Date(reservation.check_out_date).getTime() - new Date(reservation.check_in_date).getTime()) / 86400000))
     : 0;
-
-  // TYPE FIX: sebelumnya billGroups bertipe unknown[] sehingga `key={g}` gagal compile.
-  // Sekarang dipaksa menjadi number[] dan diurutkan secara numerik (bukan alfabet).
-  const billGroups: number[] = [];
-  ((items ?? []) as any[]).forEach((i: any) => {
-    const g = Number(i.bill_group ?? 1);
-    if (!billGroups.includes(g)) billGroups.push(g);
-  });
-  billGroups.sort((a, b) => a - b);
-
+  const billGroups = Array.from(new Set((items ?? []).map((i: any) => i.bill_group ?? 1))).sort();
   const svcRate = items && items.length ? (totalService / (totalGross || 1)) * 100 : 0;
   const taxRate = items && items.length ? (totalTax / ((totalGross + totalService) || 1)) * 100 : 0;
   const weekdayRateAll = Number(reservation?.rooms?.room_types?.base_rate ?? reservation?.room_rate ?? 0);
@@ -246,20 +237,10 @@ export default async function FolioPage({ params }: { params: { reservationId: s
               <div>
                 <span className="font-semibold block mb-1">Bill Split</span>
                 <div className="bg-white rounded min-h-[60px] p-2 text-xs space-y-1">
-                  {billGroups.map((g: number) => (
+                  {billGroups.map((g) => (
                     <div key={g} className="flex justify-between">
                       <span>Bill {g}</span>
-                      <span>
-                        Rp{' '}
-                        {(items ?? [])
-                          .filter((i: any) => Number(i.bill_group ?? 1) === g)
-                          .reduce(
-                            (s: number, i: any) =>
-                              s + Number(i.amount) + Number(i.service_amount) + Number(i.tax_amount),
-                            0
-                          )
-                          .toLocaleString('id-ID')}
-                      </span>
+                      <span>Rp {(items ?? []).filter((i: any) => (i.bill_group ?? 1) === g).reduce((s: number, i: any) => s + Number(i.amount) + Number(i.service_amount) + Number(i.tax_amount), 0).toLocaleString('id-ID')}</span>
                     </div>
                   ))}
                 </div>

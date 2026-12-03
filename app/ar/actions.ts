@@ -2,6 +2,7 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 import { postArPaymentToGL } from '@/lib/glPosting';
 
 export async function createArAccount(formData: FormData) {
@@ -90,15 +91,12 @@ export async function markArPaid(invoiceId: string, formData: FormData) {
 
   const { data: invoice } = await supabase
     .from('ar_invoices')
-    .select('amount, ar_accounts(company_name)')
+    .select('id, amount, status, ar_accounts(company_name)')
     .eq('id', invoiceId)
     .single();
 
-  const { error } = await supabase
-    .from('ar_invoices')
-    .update({ status: 'paid', paid_date: today, payment_method: method })
-    .eq('id', invoiceId);
-  if (error) throw new Error(`Gagal update status AR: ${error.message}`);
+  if (!invoice) throw new Error('Invoice AR tidak ditemukan.');
+  if (invoice.status === 'paid') throw new Error('Invoice AR sudah dibayar.');
 
   if (invoice) {
     await postArPaymentToGL(supabase, {
@@ -106,10 +104,72 @@ export async function markArPaid(invoiceId: string, formData: FormData) {
       method,
       date: today,
       description: `Pelunasan AR ${(invoice as any).ar_accounts?.company_name ?? ''}`,
-      postedBy: user?.id ?? null
+      postedBy: user?.id ?? null,
+      sourceRef: `AR-PAY-${invoice.id}`
     });
   }
 
+  const { error: paidErr } = await supabase.from('ar_invoices').update({ status: 'paid', paid_date: today, payment_method: method, gl_posted_at: new Date().toISOString() }).eq('id', invoiceId).in('status',['unpaid','overdue']);
+  if (paidErr) throw new Error(`Gagal finalisasi pembayaran AR: ${paidErr.message}`);
+
   revalidatePath('/ar');
   revalidatePath('/gl');
+}
+
+// --- KONTROL APPROVE AR (City Ledger) --------------------------------------
+// Invoice AR yang datang dari Checkout ke City Ledger (dibuat staf front
+// office) wajib di-approve Finance dulu sebelum resmi jadi piutang aktif.
+// Setelah approve, nomor kuitansi penagihan otomatis diterbitkan (siap cetak
+// di /ar/[invoiceId]/receipt).
+export async function approveArInvoice(invoiceId: string) {
+  const supabase = createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+
+  const { data: invoice } = await supabase.from('ar_invoices').select('approval_status, receipt_no').eq('id', invoiceId).single();
+  if (!invoice) throw new Error('Invoice tidak ditemukan.');
+  if (invoice.approval_status !== 'pending') throw new Error('Invoice ini sudah diproses sebelumnya.');
+
+  const { data: receiptNoResult } = await supabase.rpc('next_ar_receipt_no');
+  const receiptNo = receiptNoResult || `KP-${Date.now()}`; // fallback kalau migrasi belum dijalankan
+
+  const { error } = await supabase
+    .from('ar_invoices')
+    .update({
+      approval_status: 'approved',
+      approved_by: user?.id,
+      approved_at: new Date().toISOString(),
+      receipt_no: receiptNo
+    })
+    .eq('id', invoiceId);
+  if (error) throw new Error(`Gagal approve invoice: ${error.message}`);
+
+  revalidatePath('/ar');
+  revalidatePath('/ar/approval');
+  redirect(`/ar/${invoiceId}/receipt`);
+}
+
+export async function rejectArInvoice(invoiceId: string, formData: FormData) {
+  const supabase = createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  const reason = String(formData.get('reason') || '').trim();
+  if (!reason) throw new Error('Alasan penolakan wajib diisi.');
+
+  const { data: invoice } = await supabase.from('ar_invoices').select('approval_status').eq('id', invoiceId).single();
+  if (!invoice) throw new Error('Invoice tidak ditemukan.');
+  if (invoice.approval_status !== 'pending') throw new Error('Invoice ini sudah diproses sebelumnya.');
+
+  const { error } = await supabase
+    .from('ar_invoices')
+    .update({
+      approval_status: 'rejected',
+      status: 'cancelled',
+      approved_by: user?.id,
+      approved_at: new Date().toISOString(),
+      rejection_reason: reason
+    })
+    .eq('id', invoiceId);
+  if (error) throw new Error(`Gagal tolak invoice: ${error.message}`);
+
+  revalidatePath('/ar');
+  revalidatePath('/ar/approval');
 }

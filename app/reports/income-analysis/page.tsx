@@ -1,100 +1,92 @@
 import { createClient, getProfile } from '@/lib/supabase/server';
 import Sidebar from '@/components/Sidebar';
 
-function rp(n: any) {
-  return `Rp ${Math.round(Number(n ?? 0)).toLocaleString('id-ID')}`;
-}
-const CATEGORY_LABEL: Record<string, string> = {
-  room: 'Room', food: 'Food', beverage: 'Beverage', fb_sundry: 'F&B Sundry', other_sundry: 'Other Sundry'
-};
+function rp(n: any) { return `Rp ${Math.round(Number(n ?? 0)).toLocaleString('id-ID')}`; }
 
-export default async function IncomeAnalysisPage({ searchParams }: { searchParams: { start?: string; end?: string } }) {
+export default async function IncomeAnalysisReportPage({ searchParams }: { searchParams: { year?: string; month?: string } }) {
   const profile = await getProfile();
   const supabase = createClient();
+  const now = new Date();
+  const year = Number(searchParams?.year) || now.getFullYear();
+  const month = Number(searchParams?.month) || now.getMonth() + 1;
+  const start = `${year}-${String(month).padStart(2, '0')}-01`;
+  const end = new Date(year, month, 0).toISOString().slice(0, 10);
 
-  const today = new Date().toISOString().slice(0, 10);
-  const start = searchParams?.start || today;
-  const end = searchParams?.end || today;
-
-  const { data: rows } = await supabase
+  const { data: accounts } = await supabase.from('revenue_accounts').select('*').order('sort_order');
+  const { data: items } = await supabase
     .from('folio_items')
-    .select('amount, revenue_accounts(id, name, category, department)')
+    .select('amount, revenue_account_id')
     .gte('transaction_date', start)
     .lte('transaction_date', end);
+  const { data: budgets } = await supabase.from('budgets').select('*').eq('year', year).eq('month', month);
 
-  type Line = { id: string; name: string; category: string; department: string; amount: number };
-  const byAccount = new Map<string, Line>();
-  for (const r of rows ?? []) {
-    const acc = (r as any).revenue_accounts;
-    if (!acc) continue;
-    if (!byAccount.has(acc.id)) byAccount.set(acc.id, { id: acc.id, name: acc.name, category: acc.category, department: acc.department, amount: 0 });
-    byAccount.get(acc.id)!.amount += Number(r.amount);
-  }
-  const lines = Array.from(byAccount.values()).sort((a, b) => b.amount - a.amount);
-  const grandTotal = lines.reduce((s, l) => s + l.amount, 0);
-  const share = (n: number) => (grandTotal > 0 ? (n / grandTotal) * 100 : 0);
+  const actualByAccount: Record<string, number> = {};
+  for (const it of items ?? []) actualByAccount[it.revenue_account_id] = (actualByAccount[it.revenue_account_id] || 0) + Number(it.amount);
+
+  const budgetByCode: Record<string, number> = {};
+  for (const b of budgets ?? []) budgetByCode[b.metric_code] = Number(b.monthly_budget);
+
+  const rows = (accounts ?? []).map((a: any) => {
+    const actual = actualByAccount[a.id] || 0;
+    const budget = budgetByCode[a.code] || 0;
+    const variance = actual - budget;
+    const variancePct = budget > 0 ? (variance / budget) * 100 : (actual > 0 ? 100 : 0);
+    return { ...a, actual, budget, variance, variancePct };
+  }).filter((r: any) => r.actual !== 0 || r.budget !== 0);
+
+  const totalActual = rows.reduce((s, r) => s + r.actual, 0);
+  const totalBudget = rows.reduce((s, r) => s + r.budget, 0);
+  const monthNames = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 
   return (
     <div className="flex">
       <Sidebar role={profile?.role ?? 'front_office'} fullName={profile?.full_name ?? ''} property={(profile as any)?.properties ?? null} />
       <main className="flex-1 p-8 max-w-4xl">
         <h1 className="font-display text-2xl text-ink mb-1">📈 Income Analysis Report</h1>
-        <p className="text-slate text-sm mb-6">Kontribusi tiap sumber pendapatan (revenue account) terhadap total revenue pada periode terpilih.</p>
+        <p className="text-slate text-sm mb-6">Perbandingan revenue aktual vs budget per akun revenue</p>
 
-        <form method="get" className="flex gap-3 items-end mb-6 bg-white border border-line rounded-lg p-4">
-          <div>
-            <label className="text-xs text-slate block mb-1">Dari Tanggal</label>
-            <input type="date" name="start" defaultValue={start} className="border border-line rounded px-3 py-2 text-sm" />
-          </div>
-          <div>
-            <label className="text-xs text-slate block mb-1">Sampai Tanggal</label>
-            <input type="date" name="end" defaultValue={end} className="border border-line rounded px-3 py-2 text-sm" />
-          </div>
+        <form method="get" className="flex gap-2 mb-6">
+          <select name="month" defaultValue={month} className="border border-line rounded px-3 py-2 text-sm">
+            {monthNames.map((m, i) => <option key={i} value={i + 1}>{m}</option>)}
+          </select>
+          <input type="number" name="year" defaultValue={year} className="border border-line rounded px-3 py-2 text-sm w-24" />
           <button className="bg-ink text-white text-sm px-4 py-2 rounded font-semibold">Tampilkan</button>
         </form>
 
         <div className="bg-white rounded-lg border border-line overflow-hidden">
-          <div className="px-4 py-3 font-semibold text-sm text-ink bg-mist">Kontribusi per Revenue Account — {start} s/d {end}</div>
           <table className="w-full text-sm">
-            <thead>
-              <tr className="text-xs uppercase text-slate">
-                <th className="text-left px-4 py-2">Revenue Account</th>
-                <th className="text-left px-4 py-2">Kategori</th>
-                <th className="text-left px-4 py-2">Departemen</th>
-                <th className="text-right px-4 py-2">Jumlah (Nett)</th>
-                <th className="text-right px-4 py-2">% Kontribusi</th>
+            <thead className="bg-mist text-slate text-xs uppercase">
+              <tr>
+                <th className="text-left px-4 py-3">Akun Revenue</th>
+                <th className="text-right px-4 py-3">Aktual</th>
+                <th className="text-right px-4 py-3">Budget</th>
+                <th className="text-right px-4 py-3">Variance</th>
+                <th className="text-right px-4 py-3">%</th>
               </tr>
             </thead>
-            <tbody>
-              {lines.map((l) => (
-                <tr key={l.id} className="border-t border-line">
-                  <td className="px-4 py-2 font-medium">{l.name}</td>
-                  <td className="px-4 py-2 text-slate">{CATEGORY_LABEL[l.category] ?? l.category}</td>
-                  <td className="px-4 py-2 text-slate">{l.department}</td>
-                  <td className="px-4 py-2 text-right">{rp(l.amount)}</td>
-                  <td className="px-4 py-2 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      <div className="w-16 h-1.5 bg-line rounded overflow-hidden">
-                        <div className="h-full bg-brass" style={{ width: `${share(l.amount)}%` }} />
-                      </div>
-                      <span className="w-12 text-right">{share(l.amount).toFixed(1)}%</span>
-                    </div>
-                  </td>
+            <tbody className="divide-y divide-line">
+              {rows.map((r: any) => (
+                <tr key={r.id}>
+                  <td className="px-4 py-3">{r.name} <span className="text-xs text-slate">({r.department})</span></td>
+                  <td className="px-4 py-3 text-right">{rp(r.actual)}</td>
+                  <td className="px-4 py-3 text-right">{rp(r.budget)}</td>
+                  <td className={`px-4 py-3 text-right font-medium ${r.variance >= 0 ? 'text-good' : 'text-bad'}`}>{r.variance >= 0 ? '+' : ''}{rp(r.variance)}</td>
+                  <td className={`px-4 py-3 text-right font-medium ${r.variance >= 0 ? 'text-good' : 'text-bad'}`}>{r.variancePct.toFixed(1)}%</td>
                 </tr>
               ))}
-              {lines.length === 0 && (
-                <tr><td colSpan={5} className="px-4 py-6 text-center text-slate text-xs">Tidak ada transaksi pada periode ini.</td></tr>
+              {rows.length === 0 && (
+                <tr><td colSpan={5} className="px-4 py-8 text-center text-slate text-sm">Belum ada data aktual/budget di bulan ini.</td></tr>
               )}
             </tbody>
-            {lines.length > 0 && (
-              <tfoot>
-                <tr className="border-t-2 border-ink font-bold">
-                  <td className="px-4 py-2" colSpan={3}>GRAND TOTAL</td>
-                  <td className="px-4 py-2 text-right">{rp(grandTotal)}</td>
-                  <td className="px-4 py-2 text-right">100.0%</td>
-                </tr>
-              </tfoot>
-            )}
+            <tfoot className="border-t-2 border-ink font-semibold">
+              <tr>
+                <td className="px-4 py-3">Total</td>
+                <td className="px-4 py-3 text-right">{rp(totalActual)}</td>
+                <td className="px-4 py-3 text-right">{rp(totalBudget)}</td>
+                <td className={`px-4 py-3 text-right ${totalActual - totalBudget >= 0 ? 'text-good' : 'text-bad'}`}>{rp(totalActual - totalBudget)}</td>
+                <td></td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       </main>

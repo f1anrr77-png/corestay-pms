@@ -12,10 +12,18 @@ export default async function ARPage() {
     .from('revenue_accounts')
     .select('id, name, department, category')
     .order('sort_order');
+  // Hanya invoice yang SUDAH di-approve yang dianggap piutang resmi di sini.
+  // Yang masih pending menunggu review di menu "Kontrol Approve AR".
   const { data: invoices } = await supabase
     .from('ar_invoices')
     .select('*, ar_accounts(company_name), revenue_accounts(name)')
+    .eq('approval_status', 'approved')
     .order('invoice_date', { ascending: false });
+
+  const { count: pendingCount } = await supabase
+    .from('ar_invoices')
+    .select('id', { count: 'exact', head: true })
+    .eq('approval_status', 'pending');
 
   const totalUnpaid = invoices?.filter((i: any) => i.status === 'unpaid').reduce((s: number, i: any) => s + Number(i.amount), 0) ?? 0;
 
@@ -25,11 +33,23 @@ export default async function ARPage() {
       <main className="flex-1 p-8">
         <div className="flex items-center justify-between mb-1">
           <h1 className="font-display text-2xl text-ink">📥 Accounts Receivable</h1>
-          <Link href="/ar/print" className="text-sm font-semibold border border-line rounded px-3 py-1.5 text-ink">
-            🖨️ Print Preview / PDF
-          </Link>
+          <div className="flex gap-2">
+            <Link href="/ar/approval" className="text-sm font-semibold border border-line rounded px-3 py-1.5 text-ink">
+              ✅ Kontrol Approve AR {pendingCount ? <span className="ml-1 bg-bad text-white rounded-full px-2 py-0.5 text-xs">{pendingCount}</span> : null}
+            </Link>
+            <Link href="/ar/print" className="text-sm font-semibold border border-line rounded px-3 py-1.5 text-ink">
+              🖨️ Print Preview / PDF
+            </Link>
+          </div>
         </div>
-        <p className="text-slate text-sm mb-6">Piutang dari perusahaan / city ledger — otomatis ter-posting ke General Ledger</p>
+        <p className="text-slate text-sm mb-6">Piutang dari perusahaan / city ledger — otomatis ter-posting ke General Ledger (hanya yang sudah di-approve)</p>
+
+        {pendingCount ? (
+          <div className="bg-amber-50 border border-amber-300 rounded-lg p-4 mb-6 flex items-center justify-between">
+            <span className="text-sm text-amber-800">⚠️ Ada <b>{pendingCount}</b> invoice City Ledger menunggu approval sebelum resmi jadi piutang.</span>
+            <Link href="/ar/approval" className="text-sm font-semibold text-amber-900 underline">Review sekarang →</Link>
+          </div>
+        ) : null}
 
         <div className="bg-white rounded-lg border border-line p-5 mb-6 inline-block">
           <div className="text-xs text-slate">Total Piutang Belum Dibayar</div>
@@ -63,15 +83,20 @@ export default async function ARPage() {
                       </span>
                     </td>
                     <td className="px-4 py-2 text-right">
-                      {i.status === 'unpaid' && (
-                        <form action={markArPaid.bind(null, i.id)} className="flex gap-1 justify-end">
-                          <select name="payment_method" className="border border-line rounded px-1.5 py-1 text-xs">
-                            <option value="cash">Cash</option>
-                            <option value="bank_transfer">Transfer</option>
-                          </select>
-                          <button className="text-xs font-semibold text-good border border-good rounded px-2 py-1">Terima</button>
-                        </form>
-                      )}
+                      <div className="flex gap-1 justify-end items-center">
+                        {i.receipt_no && (
+                          <Link href={`/ar/${i.id}/receipt`} className="text-xs font-semibold text-ink border border-line rounded px-2 py-1">🧾 Kuitansi</Link>
+                        )}
+                        {i.status === 'unpaid' && (
+                          <form action={markArPaid.bind(null, i.id)} className="flex gap-1 justify-end">
+                            <select name="payment_method" className="border border-line rounded px-1.5 py-1 text-xs">
+                              <option value="cash">Cash</option>
+                              <option value="bank_transfer">Transfer</option>
+                            </select>
+                            <button className="text-xs font-semibold text-good border border-good rounded px-2 py-1">Terima</button>
+                          </form>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

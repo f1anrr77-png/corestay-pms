@@ -1,4 +1,3 @@
-import { isFullAccess } from '@/lib/access';
 import { getProfile, createClient } from '@/lib/supabase/server';
 import Sidebar from '@/components/Sidebar';
 import { updateRoomStatus } from './actions';
@@ -25,7 +24,7 @@ export default async function HousekeepingPage() {
   const profile = await getProfile();
   const supabase = createClient();
 
-  const canEdit = profile?.role === 'housekeeping' || isFullAccess(profile?.role);
+  const canEdit = profile?.role === 'housekeeping' || profile?.role === 'admin';
 
   const { data: rooms } = await supabase
     .from('rooms')

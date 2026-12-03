@@ -18,13 +18,7 @@ export default async function FnbMenuPage() {
     .in('category', ['food', 'beverage', 'fb_sundry'])
     .order('sort_order');
 
-  // TYPE FIX: sebelumnya Array.from(new Set(...)) menghasilkan unknown[] sehingga
-  // `key={outlet}` gagal compile. Sekarang dibuat dengan loop biasa dan bertipe string[].
-  const outlets: string[] = [];
-  ((menuItems ?? []) as any[]).forEach((m: any) => {
-    const o = String(m.outlet ?? '');
-    if (!outlets.includes(o)) outlets.push(o);
-  });
+  const outlets = Array.from(new Set((menuItems ?? []).map((m: any) => m.outlet)));
 
   return (
     <div className="flex">
@@ -51,7 +45,7 @@ export default async function FnbMenuPage() {
           </form>
         </div>
 
-        {outlets.map((outlet: string) => (
+        {outlets.map((outlet) => (
           <div key={outlet} className="bg-white rounded-lg border border-line overflow-hidden mb-6">
             <div className="px-4 py-3 font-semibold text-sm text-ink bg-mist">{outlet}</div>
             <table className="w-full text-sm">
@@ -65,7 +59,7 @@ export default async function FnbMenuPage() {
                 </tr>
               </thead>
               <tbody>
-                {menuItems?.filter((m: any) => String(m.outlet ?? '') === outlet).map((m: any) => (
+                {menuItems?.filter((m: any) => m.outlet === outlet).map((m: any) => (
                   <tr key={m.id} className="border-t border-line">
                     <td className="px-4 py-2">{m.name}</td>
                     <td className="px-4 py-2 text-slate text-xs">{m.revenue_accounts?.name}</td>

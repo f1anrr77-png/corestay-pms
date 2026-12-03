@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { checkOutReservation, checkOutToCityLedger } from '@/app/reservations/actions';
+import { AUTH_ENABLED } from '@/lib/devConfig';
 
 export async function postCharge(reservationId: string, formData: FormData) {
   const supabase = createClient();
@@ -29,7 +30,8 @@ export async function postCharge(reservationId: string, formData: FormData) {
     service_amount: serviceAmount,
     tax_amount: taxAmount,
     posted_by: user?.id,
-    transaction_date: new Date().toISOString().slice(0, 10)
+    transaction_date: new Date().toISOString().slice(0, 10),
+    source_ref: `MANUAL-${reservationId}-${crypto.randomUUID()}`
   });
   if (error) throw new Error(`Gagal simpan charge: ${error.message}`);
 
@@ -40,70 +42,44 @@ export async function postCharge(reservationId: string, formData: FormData) {
 export async function changeRoom(reservationId: string, currentRoomId: string, formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
-
-  const newRoomId = String(formData.get('new_room_id'));
-  const reason = String(formData.get('reason') || '');
-
+  const newRoomId = String(formData.get('new_room_id') || '');
+  const reason = String(formData.get('reason') || '').trim();
+  if (!newRoomId) throw new Error('Kamar tujuan wajib dipilih.');
   if (newRoomId === currentRoomId) return;
 
-  const { data: newRoom } = await supabase.from('rooms').select('status').eq('id', newRoomId).single();
-  if (!newRoom || newRoom.status === 'occupied' || newRoom.status === 'ooo') {
-    throw new Error('Kamar tujuan tidak tersedia (sedang terisi atau OOO).');
+  if (AUTH_ENABLED) {
+    if (!user?.id) throw new Error('Sesi login tidak valid.');
+    const { error } = await supabase.rpc('pms_change_room', { p_reservation_id: reservationId, p_from: currentRoomId, p_to: newRoomId, p_reason: reason, p_actor: user.id });
+    if (error) throw new Error(`Gagal pindah kamar: ${error.message}`);
+  } else {
+    const { data: newRoom } = await supabase.from('rooms').select('status').eq('id', newRoomId).single();
+    if (!newRoom || !['vacant_clean','inspected'].includes(newRoom.status)) throw new Error('Kamar tujuan tidak tersedia.');
+    const { error } = await supabase.from('reservations').update({ room_id: newRoomId }).eq('id', reservationId);
+    if (error) throw new Error(`Gagal pindah kamar: ${error.message}`);
+    await supabase.from('rooms').update({ status: 'occupied' }).eq('id', newRoomId);
+    await supabase.from('rooms').update({ status: 'vacant_dirty' }).eq('id', currentRoomId);
   }
-
-  const { error: resErr } = await supabase.from('reservations').update({ room_id: newRoomId }).eq('id', reservationId);
-  if (resErr) throw new Error(`Gagal pindah kamar (reservasi): ${resErr.message}`);
-  const { error: newRoomErr } = await supabase.from('rooms').update({ status: 'occupied' }).eq('id', newRoomId);
-  if (newRoomErr) throw new Error(`Gagal update kamar baru: ${newRoomErr.message}`);
-  const { error: oldRoomErr } = await supabase.from('rooms').update({ status: 'vacant_dirty' }).eq('id', currentRoomId);
-  if (oldRoomErr) throw new Error(`Gagal update kamar lama: ${oldRoomErr.message}`);
-
-  await supabase.from('housekeeping_log').insert({
-    room_id: currentRoomId,
-    old_status: 'occupied',
-    new_status: 'vacant_dirty',
-    changed_by: user?.id
-  });
-
-  await supabase.from('room_transfers').insert({
-    reservation_id: reservationId,
-    from_room_id: currentRoomId,
-    to_room_id: newRoomId,
-    reason,
-    transferred_by: user?.id
-  });
-
-  revalidatePath(`/billing/${reservationId}`);
-  revalidatePath('/reservations');
-  revalidatePath('/housekeeping');
-  revalidatePath('/room-status');
+  revalidatePath(`/billing/${reservationId}`); revalidatePath('/reservations'); revalidatePath('/housekeeping'); revalidatePath('/room-status');
 }
 
 // ---------- Transfer Bill (group guests / split folio) ----------
 export async function transferBillItems(fromReservationId: string, formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
-
-  const toReservationId = String(formData.get('to_reservation_id'));
-  const itemIds = formData.getAll('item_ids').map((v) => String(v));
-
-  if (!toReservationId || itemIds.length === 0) {
-    throw new Error('Pilih kamar tujuan dan minimal satu item untuk dipindahkan.');
+  const toReservationId = String(formData.get('to_reservation_id') || '');
+  const itemIds = formData.getAll('item_ids').map((v) => String(v)).filter(Boolean);
+  if (!toReservationId || itemIds.length === 0) throw new Error('Pilih kamar tujuan dan minimal satu item untuk dipindahkan.');
+  if (AUTH_ENABLED) {
+    if (!user?.id) throw new Error('Sesi login tidak valid.');
+    const { error } = await supabase.rpc('pms_transfer_bill_items', { p_from: fromReservationId, p_to: toReservationId, p_item_ids: itemIds, p_actor: user.id });
+    if (error) throw new Error(`Gagal transfer item bill: ${error.message}`);
+  } else {
+    for (const itemId of itemIds) {
+      const { error } = await supabase.from('folio_items').update({ reservation_id: toReservationId }).eq('id', itemId).eq('reservation_id', fromReservationId);
+      if (error) throw new Error(`Gagal transfer item bill: ${error.message}`);
+    }
   }
-
-  for (const itemId of itemIds) {
-    const { error: itemErr } = await supabase.from('folio_items').update({ reservation_id: toReservationId }).eq('id', itemId);
-    if (itemErr) throw new Error(`Gagal transfer item bill: ${itemErr.message}`);
-    await supabase.from('bill_transfer_log').insert({
-      folio_item_id: itemId,
-      from_reservation_id: fromReservationId,
-      to_reservation_id: toReservationId,
-      transferred_by: user?.id
-    });
-  }
-
-  revalidatePath(`/billing/${fromReservationId}`);
-  revalidatePath(`/billing/${toReservationId}`);
+  revalidatePath(`/billing/${fromReservationId}`); revalidatePath(`/billing/${toReservationId}`);
 }
 
 // ---------- Full Check-Out from Folio (validates balance, then goes to printable bill) ----------

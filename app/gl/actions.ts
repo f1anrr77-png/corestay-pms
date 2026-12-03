@@ -49,36 +49,30 @@ export async function deleteAccount(accountId: string) {
 export async function postJournalEntry(formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
+  if (!user?.id) throw new Error('Sesi login tidak valid.');
 
-  const entryDate = String(formData.get('entry_date'));
-  const description = String(formData.get('description') || '');
-  const debitAccountId = String(formData.get('debit_account_id'));
-  const creditAccountId = String(formData.get('credit_account_id'));
+  const entryDate = String(formData.get('entry_date') || '');
+  const description = String(formData.get('description') || '').trim();
+  const debitAccountId = String(formData.get('debit_account_id') || '');
+  const creditAccountId = String(formData.get('credit_account_id') || '');
   const amount = Number(formData.get('amount') || 0);
-  const sourceRef = String(formData.get('source_ref') || '');
+  const sourceRef = String(formData.get('source_ref') || '').trim();
 
-  const pairTag = sourceRef || `JV-${Date.now()}`;
+  if (!entryDate) throw new Error('Tanggal jurnal wajib diisi.');
+  if (!description) throw new Error('Deskripsi jurnal wajib diisi.');
+  if (!debitAccountId || !creditAccountId) throw new Error('Akun debit dan kredit wajib dipilih.');
+  if (debitAccountId === creditAccountId) throw new Error('Akun debit dan kredit tidak boleh sama.');
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error('Nominal jurnal harus lebih dari 0.');
 
-  const { error } = await supabase.from('gl_entries').insert([
-    {
-      entry_date: entryDate,
-      gl_account_id: debitAccountId,
-      debit: amount,
-      credit: 0,
-      description,
-      source_ref: pairTag,
-      posted_by: user?.id
-    },
-    {
-      entry_date: entryDate,
-      gl_account_id: creditAccountId,
-      debit: 0,
-      credit: amount,
-      description,
-      source_ref: pairTag,
-      posted_by: user?.id
-    }
-  ]);
+  const { error } = await supabase.rpc('pms_manual_gl_post', {
+    p_entry_date: entryDate,
+    p_description: description,
+    p_debit_account: debitAccountId,
+    p_credit_account: creditAccountId,
+    p_amount: Number(amount.toFixed(2)),
+    p_source_ref: sourceRef || null,
+    p_actor: user.id
+  });
   if (error) throw new Error(`Gagal posting jurnal: ${error.message}`);
 
   revalidatePath('/gl');
@@ -86,29 +80,22 @@ export async function postJournalEntry(formData: FormData) {
   revalidatePath('/gl/neraca');
 }
 
-export async function updateJournalLine(entryId: string, formData: FormData) {
-  const supabase = createClient();
-  const { error } = await supabase
-    .from('gl_entries')
-    .update({
-      entry_date: String(formData.get('entry_date')),
-      description: String(formData.get('description') || ''),
-      debit: Number(formData.get('debit') || 0),
-      credit: Number(formData.get('credit') || 0)
-    })
-    .eq('id', entryId);
-  if (error) throw new Error(`Gagal update jurnal: ${error.message}`);
-
-  revalidatePath('/gl');
-  revalidatePath('/gl/laba-rugi');
-  revalidatePath('/gl/neraca');
+export async function updateJournalLine(_entryId: string, _formData: FormData) {
+  throw new Error('Jurnal yang sudah diposting tidak dapat diedit. Gunakan reversal untuk koreksi audit trail.');
 }
 
-export async function deleteJournalLine(entryId: string) {
-  const supabase = createClient();
-  const { error } = await supabase.from('gl_entries').delete().eq('id', entryId);
-  if (error) throw new Error(`Gagal hapus jurnal: ${error.message}`);
+export async function deleteJournalLine(_entryId: string) {
+  throw new Error('Jurnal posted tidak boleh dihapus. Gunakan reversal untuk koreksi audit trail.');
+}
 
+export async function reverseJournalEntry(entryId: string, formData: FormData) {
+  const supabase = createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user?.id) throw new Error('Sesi login tidak valid.');
+  const reason = String(formData.get('reason') || '').trim();
+  if (!reason) throw new Error('Alasan reversal wajib diisi.');
+  const { error } = await supabase.rpc('reverse_gl_entry', { p_entry_id: entryId, p_reason: reason, p_actor: user.id });
+  if (error) throw new Error(`Gagal reversal jurnal: ${error.message}`);
   revalidatePath('/gl');
   revalidatePath('/gl/laba-rugi');
   revalidatePath('/gl/neraca');

@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { computeRoomChargeBreakdown } from '@/lib/roomCharge';
+import { AUTH_ENABLED } from '@/lib/devConfig';
 
 export async function createReservation(formData: FormData) {
   const supabase = createClient();
@@ -111,68 +112,41 @@ export async function checkInReservation(reservationId: string, roomId: string) 
 export async function completeCheckIn(reservationId: string, roomId: string, guestId: string, formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
+  const actor = user?.id;
+  const idType = String(formData.get('id_type') || '').trim();
+  const idNumber = String(formData.get('id_number') || '').trim();
+  if (!idType || !idNumber) throw new Error('Jenis dan Nomor Identitas wajib diisi sebelum check-in.');
+  if (!actor && AUTH_ENABLED) throw new Error('Sesi login tidak valid. Silakan login ulang.');
 
-  const idType = String(formData.get('id_type') || '');
-  const idNumber = String(formData.get('id_number') || '');
-  const nationality = String(formData.get('nationality') || 'Indonesia');
-  const address = String(formData.get('address') || '');
-  const email = String(formData.get('email') || '');
-  const phone = String(formData.get('phone') || '');
+  const guest = {
+    id_type: idType, id_number: idNumber,
+    nationality: String(formData.get('nationality') || 'Indonesia').trim(),
+    address: String(formData.get('address') || '').trim(), email: String(formData.get('email') || '').trim(),
+    phone: String(formData.get('phone') || '').trim(), profession: String(formData.get('profession') || '').trim(),
+    city_country: String(formData.get('city_country') || '').trim(), birth_date: String(formData.get('birth_date') || '').trim()
+  };
+  const reservation = {
+    purpose_of_visit: String(formData.get('purpose_of_visit') || 'Leisure'), company: String(formData.get('company') || '').trim(),
+    ci_type: String(formData.get('ci_type') || 'Domestic'), cash_transaction: formData.get('cash_transaction') === 'on',
+    extra_bed: Math.max(0, Number(formData.get('extra_bed') || 0)), extra_bed_charge: Math.max(0, Number(formData.get('extra_bed_charge') || 0)),
+    breakfast_included: formData.get('breakfast_included') === 'on', discount_percent: Math.min(100, Math.max(0, Number(formData.get('discount_percent') || 0))),
+    remarks: String(formData.get('remarks') || '').trim(), charge_type: String(formData.get('charge_type') || 'Personal Account'),
+    booking_code_type: String(formData.get('booking_code_type') || 'Walk In')
+  };
 
-  if (!idType || !idNumber) {
-    throw new Error('Jenis dan Nomor Identitas wajib diisi sebelum check-in bisa diselesaikan (sesuai SOP registrasi tamu).');
+  if (AUTH_ENABLED) {
+    const { error } = await supabase.rpc('pms_checkin', { p_reservation_id: reservationId, p_room_id: roomId, p_guest_id: guestId, p_guest: guest, p_reservation: reservation, p_actor: actor });
+    if (error) throw new Error(`Check-in gagal: ${error.message}`);
+  } else {
+    const { error: guestErr } = await supabase.from('guests').update(guest).eq('id', guestId);
+    if (guestErr) throw new Error(`Gagal simpan data tamu: ${guestErr.message}`);
+    const { error: resErr } = await supabase.from('reservations').update({ ...reservation, status: 'checked_in', actual_check_in: new Date().toISOString(), checked_in_by: actor }).eq('id', reservationId);
+    if (resErr) throw new Error(`Gagal update status reservasi: ${resErr.message}`);
+    const { error: roomErr } = await supabase.from('rooms').update({ status: 'occupied' }).eq('id', roomId);
+    if (roomErr) throw new Error(`Gagal update status kamar: ${roomErr.message}`);
   }
 
-  const { error: guestErr } = await supabase
-    .from('guests')
-    .update({
-      id_type: idType, id_number: idNumber, nationality, address, email, phone,
-      profession: String(formData.get('profession') || '') || null,
-      city_country: String(formData.get('city_country') || '') || null,
-      birth_date: String(formData.get('birth_date') || '') || null,
-      id_issued_place: String(formData.get('id_issued_place') || '') || null,
-      id_issued_date: String(formData.get('id_issued_date') || '') || null
-    })
-    .eq('id', guestId);
-  if (guestErr) throw new Error(`Gagal simpan data tamu: ${guestErr.message}`);
-
-  const { error: resErr } = await supabase
-    .from('reservations')
-    .update({
-      status: 'checked_in',
-      actual_check_in: new Date().toISOString(),
-      checked_in_by: user?.id,
-      purpose_of_visit: String(formData.get('purpose_of_visit') || 'Leisure'),
-      company: String(formData.get('company') || '') || null,
-      ci_type: String(formData.get('ci_type') || 'Domestic'),
-      cash_transaction: formData.get('cash_transaction') === 'on',
-      extra_bed: Math.max(0, Number(formData.get('extra_bed') || 0)),
-      extra_bed_charge: Math.max(0, Number(formData.get('extra_bed_charge') || 0)),
-      breakfast_included: formData.get('breakfast_included') === 'on',
-      // Dijepit 0-100 di sini juga (bukan cuma andalkan CHECK constraint di
-      // database) supaya errornya langsung jelas ke user, bukan pesan SQL mentah.
-      discount_percent: Math.min(100, Math.max(0, Number(formData.get('discount_percent') || 0))),
-      remarks: String(formData.get('remarks') || '') || null,
-      charge_type: String(formData.get('charge_type') || 'Personal Account'),
-      booking_code_type: String(formData.get('booking_code_type') || 'Walk In')
-    })
-    .eq('id', reservationId);
-  if (resErr) throw new Error(`Gagal update status reservasi: ${resErr.message}`);
-
-  const { error: roomErr } = await supabase.from('rooms').update({ status: 'occupied' }).eq('id', roomId);
-  if (roomErr) throw new Error(`Gagal update status kamar: ${roomErr.message}`);
-
-  await supabase.from('housekeeping_log').insert({
-    room_id: roomId,
-    old_status: 'vacant_clean',
-    new_status: 'occupied',
-    changed_by: user?.id
-  });
-
-  revalidatePath('/reservations');
-  revalidatePath('/housekeeping');
-  revalidatePath('/room-status');
-  revalidatePath('/dashboard');
+  revalidatePath('/reservations'); revalidatePath('/housekeeping'); revalidatePath('/room-status'); revalidatePath('/dashboard');
 }
 
 export async function ensureRoomChargesPosted(reservationId: string) {
@@ -219,7 +193,8 @@ export async function ensureRoomChargesPosted(reservationId: string) {
         qty: 1,
         amount: breakdown.amount,
         service_amount: breakdown.service_amount,
-        tax_amount: breakdown.tax_amount
+        tax_amount: breakdown.tax_amount,
+        source_ref: `ROOM-${reservationId}-${dateStr}`
       });
     }
     cursor.setDate(cursor.getDate() + 1);
@@ -339,43 +314,45 @@ async function currentRemarks(supabase: any, reservationId: string) {
 
 export async function checkOutReservation(reservationId: string, roomId: string) {
   const supabase = createClient();
-
   await ensureRoomChargesPosted(reservationId);
   const balance = await getReservationBalance(reservationId);
-  if (balance > 0) {
-    throw new Error(
-      `Tidak bisa check-out: masih ada tagihan belum lunas Rp ${Math.round(balance).toLocaleString('id-ID')}. Selesaikan pembayaran di Folio, atau pindahkan ke City Ledger (AR).`
-    );
+  if (balance > 0) throw new Error(`Tidak bisa check-out: masih ada tagihan belum lunas Rp ${Math.round(balance).toLocaleString('id-ID')}. Selesaikan pembayaran atau pindahkan ke City Ledger.`);
+  const { data: { user } } = await supabase.auth.getUser();
+  if (AUTH_ENABLED) {
+    if (!user?.id) throw new Error('Sesi login tidak valid.');
+    const { error } = await supabase.rpc('pms_checkout', { p_reservation_id: reservationId, p_room_id: roomId, p_actor: user.id });
+    if (error) throw new Error(`Check-out gagal: ${error.message}`);
+  } else {
+    const { error: resErr } = await supabase.from('reservations').update({ status: 'checked_out', actual_check_out: new Date().toISOString() }).eq('id', reservationId);
+    if (resErr) throw new Error(`Gagal update status check-out: ${resErr.message}`);
+    const { data: room } = await supabase.from('rooms').select('status').eq('id', roomId).single();
+    await supabase.from('housekeeping_log').insert({ room_id: roomId, old_status: room?.status, new_status: 'vacant_dirty' });
+    const { error: roomErr } = await supabase.from('rooms').update({ status: 'vacant_dirty' }).eq('id', roomId);
+    if (roomErr) throw new Error(`Gagal update status kamar: ${roomErr.message}`);
   }
-
-  const { error: resErr } = await supabase
-    .from('reservations')
-    .update({ status: 'checked_out', actual_check_out: new Date().toISOString() })
-    .eq('id', reservationId);
-  if (resErr) throw new Error(`Gagal update status check-out: ${resErr.message}`);
-
-  const { data: room } = await supabase.from('rooms').select('status').eq('id', roomId).single();
-  await supabase.from('housekeeping_log').insert({
-    room_id: roomId,
-    old_status: room?.status,
-    new_status: 'vacant_dirty'
-  });
-  const { error: roomErr } = await supabase.from('rooms').update({ status: 'vacant_dirty' }).eq('id', roomId);
-  if (roomErr) throw new Error(`Gagal update status kamar: ${roomErr.message}`);
-
-  revalidatePath('/reservations');
-  revalidatePath('/housekeeping');
+  revalidatePath('/reservations'); revalidatePath('/housekeeping'); revalidatePath('/room-status'); revalidatePath('/dashboard');
 }
 
 export async function checkOutToCityLedger(reservationId: string, roomId: string, formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
+  if (!user?.id && AUTH_ENABLED) throw new Error('Sesi login tidak valid.');
+  const arAccountId = String(formData.get('ar_account_id') || '');
+  if (!arAccountId) throw new Error('Akun City Ledger wajib dipilih.');
 
-  await ensureRoomChargesPosted(reservationId);
-  const balance = await getReservationBalance(reservationId);
-  const arAccountId = String(formData.get('ar_account_id'));
-
-  if (balance > 0) {
+  if (AUTH_ENABLED) {
+    const { error } = await supabase.rpc('pms_checkout_to_ar', {
+      p_reservation_id: reservationId,
+      p_room_id: roomId,
+      p_ar_account_id: arAccountId,
+      p_actor: user!.id
+    });
+    if (error) throw new Error(`Check-out City Ledger gagal: ${error.message}`);
+  } else {
+    // Development-only fallback; production always uses the atomic RPC above.
+    await ensureRoomChargesPosted(reservationId);
+    const balance = await getReservationBalance(reservationId);
+    if (balance <= 0) throw new Error('Tidak ada saldo yang perlu dipindahkan ke City Ledger.');
     const { error: arErr } = await supabase.from('ar_invoices').insert({
       ar_account_id: arAccountId,
       reservation_id: reservationId,
@@ -383,27 +360,22 @@ export async function checkOutToCityLedger(reservationId: string, roomId: string
       invoice_date: new Date().toISOString().slice(0, 10),
       amount: balance,
       notes: 'Transfer City Ledger saat check-out',
-      created_by: user?.id
+      created_by: user?.id,
+      approval_status: 'pending',
+      source: 'city_ledger_checkout'
     });
     if (arErr) throw new Error(`Gagal buat invoice City Ledger: ${arErr.message}`);
+    const { error: resErr } = await supabase.from('reservations').update({ status: 'checked_out', actual_check_out: new Date().toISOString() }).eq('id', reservationId);
+    if (resErr) throw new Error(`Gagal update status check-out: ${resErr.message}`);
+    const { data: room } = await supabase.from('rooms').select('status').eq('id', roomId).single();
+    const { error: logErr } = await supabase.from('housekeeping_log').insert({ room_id: roomId, old_status: room?.status, new_status: 'vacant_dirty' });
+    if (logErr) throw new Error(`Gagal mencatat housekeeping: ${logErr.message}`);
+    const { error: roomErr } = await supabase.from('rooms').update({ status: 'vacant_dirty' }).eq('id', roomId);
+    if (roomErr) throw new Error(`Gagal update status kamar: ${roomErr.message}`);
   }
-
-  const { error: resErr } = await supabase
-    .from('reservations')
-    .update({ status: 'checked_out', actual_check_out: new Date().toISOString() })
-    .eq('id', reservationId);
-  if (resErr) throw new Error(`Gagal update status check-out: ${resErr.message}`);
-
-  const { data: room } = await supabase.from('rooms').select('status').eq('id', roomId).single();
-  await supabase.from('housekeeping_log').insert({
-    room_id: roomId,
-    old_status: room?.status,
-    new_status: 'vacant_dirty'
-  });
-  const { error: roomErr } = await supabase.from('rooms').update({ status: 'vacant_dirty' }).eq('id', roomId);
-  if (roomErr) throw new Error(`Gagal update status kamar: ${roomErr.message}`);
 
   revalidatePath('/reservations');
   revalidatePath('/housekeeping');
   revalidatePath('/ar');
+  revalidatePath('/ar/approval');
 }

@@ -3,7 +3,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { postPaymentToGL } from '@/lib/glPosting';
+import { postPaymentToGL, postDirectRevenueToGL } from '@/lib/glPosting';
 
 // ---------- Menu Master ----------
 export async function createMenuItem(formData: FormData) {
@@ -76,7 +76,11 @@ export async function addOrderItem(orderId: string, formData: FormData) {
   if (!menuItemId) throw new Error('Menu item wajib dipilih.');
   if (!Number.isFinite(qty) || qty < 1) throw new Error('Qty minimal 1.');
 
-  const { data: menuItem } = await supabase.from('fnb_menu_items').select('price').eq('id', menuItemId).single();
+  const { data: order } = await supabase.from('fnb_orders').select('status').eq('id', orderId).single();
+  if (!order) throw new Error('Order tidak ditemukan.');
+  if (order.status !== 'open') throw new Error('Order sudah diselesaikan.');
+  const { data: menuItem } = await supabase.from('fnb_menu_items').select('price,is_active').eq('id', menuItemId).single();
+  if (!menuItem || !menuItem.is_active) throw new Error('Menu tidak ditemukan atau sudah nonaktif.');
 
   const { error } = await supabase.from('fnb_order_items').insert({
     order_id: orderId,
@@ -91,7 +95,10 @@ export async function addOrderItem(orderId: string, formData: FormData) {
 
 export async function removeOrderItem(orderId: string, itemId: string) {
   const supabase = createClient();
-  await supabase.from('fnb_order_items').delete().eq('id', itemId);
+  const { data: order } = await supabase.from('fnb_orders').select('status').eq('id', orderId).single();
+  if (!order || order.status !== 'open') throw new Error('Item hanya dapat dihapus dari order yang masih open.');
+  const { error } = await supabase.from('fnb_order_items').delete().eq('id', itemId).eq('order_id', orderId);
+  if (error) throw new Error(`Gagal hapus item: ${error.message}`);
   revalidatePath(`/fnb/pos/${orderId}`);
 }
 
@@ -117,108 +124,35 @@ async function computeOrderTotals(supabase: any, orderId: string) {
 export async function settlePayNow(orderId: string, formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
-
-  const { data: order } = await supabase.from('fnb_orders').select('*').eq('id', orderId).single();
-  const { subtotal, service, tax, total, items } = await computeOrderTotals(supabase, orderId);
-
-  if (items.length === 0) throw new Error('Order belum ada item.');
-
-  const shiftId = String(formData.get('shift_id'));
-  const method = String(formData.get('method'));
-
-  // Post revenue per item (reservation_id null -> tetap masuk laporan revenue harian,
-  // tapi tidak terikat folio tamu tertentu — ini transaksi F&B berdiri sendiri)
-  const { data: rawItems } = await supabase
-    .from('fnb_order_items')
-    .select('*, fnb_menu_items(revenue_account_id, tax_rate, service_rate, name)')
-    .eq('order_id', orderId);
-
-  for (const i of rawItems ?? []) {
-    const gross = Number(i.qty) * Number(i.unit_price);
-    const svc = gross * (Number(i.fnb_menu_items?.service_rate ?? 0) / 100);
-    const tx = (gross + svc) * (Number(i.fnb_menu_items?.tax_rate ?? 0) / 100);
-    await supabase.from('folio_items').insert({
-      reservation_id: order.reservation_id,
-      revenue_account_id: i.fnb_menu_items?.revenue_account_id,
-      description: `${i.fnb_menu_items?.name} x${i.qty} (${order.order_number})`,
-      qty: i.qty,
-      amount: gross,
-      service_amount: svc,
-      tax_amount: tx,
-      posted_by: user?.id
-    });
-  }
-
-  await supabase.from('payments').insert({
-    reservation_id: order.reservation_id,
-    shift_id: shiftId,
-    amount: total,
-    method,
-    received_by: user?.id,
-    notes: `F&B ${order.order_number} (${order.outlet})`
+  if (!user?.id) throw new Error('Sesi login tidak valid.');
+  const shiftId = String(formData.get('shift_id') || '');
+  const method = String(formData.get('method') || 'cash');
+  const businessDate = String(formData.get('business_date') || new Date().toISOString().slice(0, 10));
+  if (!shiftId) throw new Error('Shift wajib dipilih.');
+  const { error } = await supabase.rpc('pms_settle_fnb_direct', {
+    p_order_id: orderId, p_shift_id: shiftId, p_method: method, p_actor: user.id, p_business_date: businessDate
   });
-
-  await postPaymentToGL(supabase, {
-    amount: total,
-    method,
-    date: new Date().toISOString().slice(0, 10),
-    description: `F&B ${order.order_number} — ${order.outlet}`,
-    postedBy: user?.id ?? null
-  });
-
-  await supabase
-    .from('fnb_orders')
-    .update({ status: 'paid', subtotal, service_amount: service, tax_amount: tax, total, settled_at: new Date().toISOString() })
-    .eq('id', orderId);
-
+  if (error) throw new Error(`Gagal settlement F&B: ${error.message}`);
   revalidatePath('/fnb/pos');
   revalidatePath('/reports/shift-closing');
   revalidatePath('/dashboard');
   revalidatePath('/gl');
+  revalidatePath('/gl/laba-rugi');
+  revalidatePath('/gl/neraca');
 }
 
 // ---------- Settlement Option 2: Charge to Room (folio tamu in-house) ----------
 export async function settleChargeToRoom(orderId: string, formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
-
-  const reservationId = String(formData.get('reservation_id'));
-  const { data: order } = await supabase.from('fnb_orders').select('*').eq('id', orderId).single();
-  const { subtotal, service, tax, total } = await computeOrderTotals(supabase, orderId);
-
-  const { data: rawItems } = await supabase
-    .from('fnb_order_items')
-    .select('*, fnb_menu_items(revenue_account_id, tax_rate, service_rate, name)')
-    .eq('order_id', orderId);
-
-  if (!rawItems || rawItems.length === 0) throw new Error('Order belum ada item.');
-
-  for (const i of rawItems) {
-    const gross = Number(i.qty) * Number(i.unit_price);
-    const svc = gross * (Number(i.fnb_menu_items?.service_rate ?? 0) / 100);
-    const tx = (gross + svc) * (Number(i.fnb_menu_items?.tax_rate ?? 0) / 100);
-    await supabase.from('folio_items').insert({
-      reservation_id: reservationId,
-      revenue_account_id: i.fnb_menu_items?.revenue_account_id,
-      description: `${i.fnb_menu_items?.name} x${i.qty} (${order.order_number})`,
-      qty: i.qty,
-      amount: gross,
-      service_amount: svc,
-      tax_amount: tx,
-      posted_by: user?.id
-    });
-  }
-
-  await supabase
-    .from('fnb_orders')
-    .update({
-      status: 'charged_to_room',
-      reservation_id: reservationId,
-      subtotal, service_amount: service, tax_amount: tax, total,
-      settled_at: new Date().toISOString()
-    })
-    .eq('id', orderId);
-
+  if (!user?.id) throw new Error('Sesi login tidak valid.');
+  const reservationId = String(formData.get('reservation_id') || '');
+  const businessDate = String(formData.get('business_date') || new Date().toISOString().slice(0, 10));
+  if (!reservationId) throw new Error('Reservasi tujuan wajib dipilih.');
+  const { error } = await supabase.rpc('pms_settle_fnb_room', {
+    p_order_id: orderId, p_reservation_id: reservationId, p_actor: user.id, p_business_date: businessDate
+  });
+  if (error) throw new Error(`Gagal charge F&B ke kamar: ${error.message}`);
   revalidatePath('/fnb/pos');
   revalidatePath(`/billing/${reservationId}`);
   revalidatePath('/reservations');
@@ -228,49 +162,21 @@ export async function settleChargeToRoom(orderId: string, formData: FormData) {
 export async function settleChargeToAR(orderId: string, formData: FormData) {
   const supabase = createClient();
   const { data: { user } } = await supabase.auth.getUser();
+  if (!user?.id) throw new Error('Sesi login tidak valid.');
 
-  const arAccountId = String(formData.get('ar_account_id'));
-  const { data: order } = await supabase.from('fnb_orders').select('*').eq('id', orderId).single();
-  const { subtotal, service, tax, total } = await computeOrderTotals(supabase, orderId);
+  const arAccountId = String(formData.get('ar_account_id') || '');
+  const businessDate = String(formData.get('business_date') || new Date().toISOString().slice(0, 10));
+  if (!arAccountId) throw new Error('Akun City Ledger wajib dipilih.');
 
-  const { data: rawItems } = await supabase
-    .from('fnb_order_items')
-    .select('*, fnb_menu_items(revenue_account_id, tax_rate, service_rate, name)')
-    .eq('order_id', orderId);
-
-  if (!rawItems || rawItems.length === 0) throw new Error('Order belum ada item.');
-
-  for (const i of rawItems) {
-    const gross = Number(i.qty) * Number(i.unit_price);
-    const svc = gross * (Number(i.fnb_menu_items?.service_rate ?? 0) / 100);
-    const tx = (gross + svc) * (Number(i.fnb_menu_items?.tax_rate ?? 0) / 100);
-    await supabase.from('folio_items').insert({
-      reservation_id: null,
-      revenue_account_id: i.fnb_menu_items?.revenue_account_id,
-      description: `${i.fnb_menu_items?.name} x${i.qty} (${order.order_number})`,
-      qty: i.qty,
-      amount: gross,
-      service_amount: svc,
-      tax_amount: tx,
-      posted_by: user?.id
-    });
-  }
-
-  await supabase.from('ar_invoices').insert({
-    ar_account_id: arAccountId,
-    reservation_id: null,
-    invoice_no: order.order_number,
-    invoice_date: new Date().toISOString().slice(0, 10),
-    amount: total,
-    notes: `F&B ${order.outlet}${order.table_number ? ' - Meja ' + order.table_number : ''}`,
-    created_by: user?.id
+  const { error } = await supabase.rpc('pms_settle_fnb_ar', {
+    p_order_id: orderId,
+    p_ar_account_id: arAccountId,
+    p_actor: user.id,
+    p_business_date: businessDate
   });
-
-  await supabase
-    .from('fnb_orders')
-    .update({ status: 'charged_to_ar', subtotal, service_amount: service, tax_amount: tax, total, settled_at: new Date().toISOString() })
-    .eq('id', orderId);
+  if (error) throw new Error(`Gagal settlement F&B ke City Ledger: ${error.message}`);
 
   revalidatePath('/fnb/pos');
   revalidatePath('/ar');
+  revalidatePath('/gl');
 }

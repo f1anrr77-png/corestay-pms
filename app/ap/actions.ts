@@ -31,7 +31,7 @@ export async function createApInvoice(formData: FormData) {
 
   const { data: vendor } = await supabase.from('vendors').select('name').eq('id', vendorId).single();
 
-  const { error } = await supabase.from('ap_invoices').insert({
+  const { data: invoice, error } = await supabase.from('ap_invoices').insert({
     vendor_id: vendorId,
     invoice_no: String(formData.get('invoice_no') || ''),
     invoice_date: invoiceDate,
@@ -40,16 +40,19 @@ export async function createApInvoice(formData: FormData) {
     expense_gl_account_id: expenseAccountId,
     notes: String(formData.get('notes') || ''),
     created_by: user?.id
-  });
-  if (error) throw new Error(`Gagal simpan invoice AP: ${error.message}`);
+  }).select('id').single();
+  if (error || !invoice) throw new Error(`Gagal simpan invoice AP: ${error?.message ?? 'invoice tidak tersedia'}`);
 
   await postApInvoiceToGL(supabase, {
     amount,
     expenseAccountId,
     date: invoiceDate,
     description: `Tagihan ${vendor?.name ?? 'vendor'} (AP)`,
-    postedBy: user?.id ?? null
+    postedBy: user?.id ?? null,
+    sourceRef: `AP-INV-${invoice.id}`
   });
+
+  await supabase.from('ap_invoices').update({ gl_posted_at: new Date().toISOString() }).eq('id', invoice.id);
 
   revalidatePath('/ap');
   revalidatePath('/gl');
@@ -63,15 +66,18 @@ export async function markApPaid(invoiceId: string, formData: FormData) {
 
   const { data: invoice } = await supabase
     .from('ap_invoices')
-    .select('amount, vendors(name)')
+    .select('id, amount, status, vendors(name)')
     .eq('id', invoiceId)
     .single();
 
+  if (!invoice) throw new Error('Invoice AP tidak ditemukan.');
+  if (invoice.status === 'paid') throw new Error('Invoice AP sudah dibayar.');
+
   const { error } = await supabase
     .from('ap_invoices')
-    .update({ status: 'paid', paid_date: today, payment_method: method })
+    .update({ payment_method: method })
     .eq('id', invoiceId);
-  if (error) throw new Error(`Gagal update status AP: ${error.message}`);
+  if (error) throw new Error(`Gagal update metode pembayaran AP: ${error.message}`);
 
   if (invoice) {
     await postApPaymentToGL(supabase, {
@@ -79,9 +85,13 @@ export async function markApPaid(invoiceId: string, formData: FormData) {
       method,
       date: today,
       description: `Pelunasan tagihan ${(invoice as any).vendors?.name ?? 'vendor'} (AP)`,
-      postedBy: user?.id ?? null
+      postedBy: user?.id ?? null,
+      sourceRef: `AP-PAY-${invoice.id}`
     });
   }
+
+  const { error: paidErr } = await supabase.from('ap_invoices').update({ status: 'paid', paid_date: today, gl_posted_at: new Date().toISOString() }).eq('id', invoiceId).in('status',['unpaid','overdue']);
+  if (paidErr) throw new Error(`Gagal finalisasi pembayaran AP: ${paidErr.message}`);
 
   revalidatePath('/ap');
   revalidatePath('/gl');
