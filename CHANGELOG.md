@@ -1,5 +1,30 @@
 # Changelog — Corestay PMS
 
+## V.35 — Bersih-bersih file
+- Seluruh SQL (schema + 20 migrasi) digabung jadi satu `neon/database.sql`; data contoh jadi `neon/sample_data.sql` (opsional: `npm run db:setup -- --sample`). Folder `supabase/` dihapus. File yang tidak dipakai dihapus (`migration_fix_profiles_role.sql`, `next-env.d.ts`, folder `types` kosong). Jumlah file 143 → ~120.
+
+## V.34 — Role Owner & GM (full akses) + akses per departemen
+- Role baru **Owner** dan **General Manager (GM)**; bersama Admin = **full akses** (semua menu, semua departemen).
+- Role lain (Front Office, F&B, Housekeeping, Finance) hanya bisa membuka halaman departemennya — kini **dipaksa di middleware** (bukan sekadar menu disembunyikan). Akses ke halaman di luar departemen dialihkan ke Beranda dengan pemberitahuan.
+- **Beranda full akses:** ringkasan eksekutif (revenue, kas diterima, piutang AR, okupansi) + seluruh menu per departemen. Role departemen melihat Akses Cepat sesuai departemennya.
+- Halaman baru **Manajemen Pengguna** (`/pengguna`): tambah pengguna, ubah role, reset password. Hanya Owner/GM/Admin; akun Owner hanya bisa dikelola Owner; tidak bisa mengubah role akun sendiri.
+- Pendaftar pertama (`/register`) kini otomatis **Owner**.
+- Sesi login memuat role — semua pengguna perlu **login ulang** sekali setelah update ini.
+- Migrasi: `supabase/migration_roles_owner_gm.sql` (otomatis ikut `npm run db:setup`). Peta akses ada di `lib/access.ts`.
+
+## V.33 — Beranda bergaya aplikasi (akses pertama setelah login)
+- Halaman baru `/beranda`: banner geser otomatis (okupansi, kedatangan, keberangkatan, kamar kotor), kartu sorotan Booking OTA, grid "Akses Cepat Layanan" (difilter per role) + tombol "Semua", dan tab bawah Beranda / Layanan / Aktivitas / Profil.
+- Halaman pendukung: `/layanan` (semua layanan per kelompok), `/aktivitas` (20 reservasi terbaru), `/profil` (info akun + keluar).
+- Setelah login/daftar dan saat membuka `/`, pengguna kini diarahkan ke `/beranda`. Dashboard lengkap tetap di `/dashboard` (menu "Dashboard" di sidebar).
+
+## V.32 — Lepas dari Supabase: Postgres (Neon) + login sendiri + Vercel Blob
+- Database: query langsung ke Postgres lewat `pg` (`lib/db`). Pembungkus query meniru sintaks supabase-js, jadi ~86 file halaman/action TIDAK perlu ditulis ulang (import `@/lib/supabase/server` dipertahankan).
+- Login: email + password (bcrypt) dengan cookie sesi JWT httpOnly (`lib/auth`), menggantikan Supabase Auth. Env baru: `AUTH_SECRET`.
+- Logo properti: Vercel Blob (`BLOB_READ_WRITE_TOKEN`), menggantikan Supabase Storage.
+- Skema: `neon/00_shim.sql` meniru objek Supabase (auth.users, auth.uid, storage) agar `schema.sql` & migrasi lama jalan apa adanya. `npm run db:setup` menjalankan semuanya berurutan; `npm run user:create` membuat akun staf.
+- Dependensi: hapus `@supabase/*`; tambah `pg`, `jose`, `bcryptjs`, `@vercel/blob`. `package-lock.json` dihapus — jalankan `npm install` untuk membuatnya ulang.
+- PERHATIAN: aturan akses per role yang dulu dijaga Row Level Security di database kini hanya dijaga di sisi aplikasi (menu & sesi login). Akun Supabase lama tidak ikut terbawa (password tidak bisa dipindah) — buat ulang akun staf.
+
 ## V.31 — Menu Utama Cashier (16 sub menu standar PMS hotel)
 Menu **Cashier** baru, mengikuti struktur menu Cashier PMS hotel standar:
 
