@@ -20,11 +20,14 @@ export async function approveOtaBookingCore(
   // Find any room of the requested type that has no overlapping active reservation
   // for the requested dates — same anti-double-booking rule used by the manual
   // booking form, so OTA and walk-in/phone bookings can never collide.
-  const { data: candidateRooms } = await supabase
+  let roomsQuery = supabase
     .from('rooms')
     .select('id')
     .eq('room_type_id', booking.room_type_id)
     .neq('status', 'ooo');
+  // Webhook memakai service role (tanpa RLS) -> batasi eksplisit ke property booking.
+  if (booking.property_id) roomsQuery = roomsQuery.eq('property_id', booking.property_id);
+  const { data: candidateRooms } = await roomsQuery;
 
   let chosenRoomId: string | null = null;
   for (const r of candidateRooms ?? []) {
@@ -48,7 +51,7 @@ export async function approveOtaBookingCore(
 
   const { data: guest, error: guestErr } = await supabase
     .from('guests')
-    .insert({ full_name: booking.guest_name, phone: booking.guest_phone, email: booking.guest_email })
+    .insert({ full_name: booking.guest_name, phone: booking.guest_phone, email: booking.guest_email, property_id: booking.property_id ?? null })
     .select()
     .single();
   if (guestErr) throw new Error(guestErr.message);
@@ -57,6 +60,7 @@ export async function approveOtaBookingCore(
     .from('reservations')
     .insert({
       guest_id: guest.id,
+      property_id: booking.property_id ?? null,
       room_id: chosenRoomId,
       check_in_date: booking.check_in_date,
       check_out_date: booking.check_out_date,

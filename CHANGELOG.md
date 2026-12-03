@@ -1,60 +1,71 @@
+## V.35.1 — Audit sebelum GitHub (security & stabilitas)
+
+- **SQL**: blok sanity-check di `migration_FINAL_ONE_SHOT.sql` memakai variabel `integer` untuk meng-iterasi nama tabel (error "invalid input syntax for type integer") — diperbaiki agar migration benar-benar sampai `PASS`.
+- **Keamanan**: user biasa tidak bisa lagi mengubah `role` / `property_id` miliknya sendiri di tabel `profiles` (sebelumnya bisa jadi admin atau masuk ke property lain). `register_property` hanya untuk akun yang belum punya property.
+- **Keamanan**: pembatasan role (admin/finance/fnb) dikembalikan lewat policy RESTRICTIVE di atas policy property v34; data audit (payments, shifts, dll) tidak bisa dihapus lewat API.
+- **OTA webhook**: booking sekarang membawa `property_id` dari channel (sebelumnya NULL sehingga tidak terlihat di UI), pencarian tipe kamar/kamar dibatasi per property, perbandingan secret timing-safe, pesan error DB tidak lagi dibocorkan.
+- **Repo**: ditambahkan `.gitignore`; `node_modules` dan `tsconfig.tsbuildinfo` tidak lagi disertakan. `APP_VERSION` disamakan.
+- Untuk database yang SUDAH menjalankan FINAL_ONE_SHOT versi lama: jalankan `migration_v35_1_security_patch.sql` saja.
+
+## V34 — Production Hardening
+- Atomic check-in/check-out/change-room/transfer-bill RPCs.
+- Property isolation columns, triggers, and RLS for operational data.
+- Idempotent, balanced GL batch posting.
+- F&B walk-in payment no longer posts Cash → Guest AR.
+- Payment/F&B/room charge source references prevent duplicate retries.
+- Middleware no longer crashes when Supabase env vars are missing.
+- Safer Next.js Server Actions config.
+
 # Changelog — Corestay PMS
 
-## V.35 — Bersih-bersih file
-- Seluruh SQL (schema + 20 migrasi) digabung jadi satu `neon/database.sql`; data contoh jadi `neon/sample_data.sql` (opsional: `npm run db:setup -- --sample`). Folder `supabase/` dihapus. File yang tidak dipakai dihapus (`migration_fix_profiles_role.sql`, `next-env.d.ts`, folder `types` kosong). Jumlah file 143 → ~120.
+## V.32 — AR Approval Control (City Ledger) + Kuitansi Penagihan Otomatis
+Audit alur City Ledger → AR: **data SUDAH tertransfer dengan benar** ke backoffice AR saat check-out (dan sengaja TIDAK di-posting ulang ke GL — sudah tercakup di posting revenue harian Night Audit, supaya tidak double-count). Yang belum ada dan sekarang ditambahkan:
 
-## V.34 — Role Owner & GM (full akses) + akses per departemen
-- Role baru **Owner** dan **General Manager (GM)**; bersama Admin = **full akses** (semua menu, semua departemen).
-- Role lain (Front Office, F&B, Housekeeping, Finance) hanya bisa membuka halaman departemennya — kini **dipaksa di middleware** (bukan sekadar menu disembunyikan). Akses ke halaman di luar departemen dialihkan ke Beranda dengan pemberitahuan.
-- **Beranda full akses:** ringkasan eksekutif (revenue, kas diterima, piutang AR, okupansi) + seluruh menu per departemen. Role departemen melihat Akses Cepat sesuai departemennya.
-- Halaman baru **Manajemen Pengguna** (`/pengguna`): tambah pengguna, ubah role, reset password. Hanya Owner/GM/Admin; akun Owner hanya bisa dikelola Owner; tidak bisa mengubah role akun sendiri.
-- Pendaftar pertama (`/register`) kini otomatis **Owner**.
-- Sesi login memuat role — semua pengguna perlu **login ulang** sekali setelah update ini.
-- Migrasi: `supabase/migration_roles_owner_gm.sql` (otomatis ikut `npm run db:setup`). Peta akses ada di `lib/access.ts`.
+**Kontrol Approval baru** — invoice AR dari City Ledger checkout (dibuat staf front office) sekarang masuk sebagai **PENDING** dulu, tidak langsung jadi piutang resmi. Menu baru **Accounts Receivable → Kontrol Approve AR (City Ledger)**:
+- Diurutkan berdasarkan tanggal AR masuk (yang paling lama nunggu di atas)
+- Tampilkan info lengkap: tamu, kamar, tanggal C/O, limit kredit perusahaan
+- Finance bisa **Approve** atau **Tolak** (wajib isi alasan)
+- Invoice manual yang dibuat langsung oleh Finance (bukan dari checkout) otomatis approved — tidak perlu approve diri sendiri
 
-## V.33 — Beranda bergaya aplikasi (akses pertama setelah login)
-- Halaman baru `/beranda`: banner geser otomatis (okupansi, kedatangan, keberangkatan, kamar kotor), kartu sorotan Booking OTA, grid "Akses Cepat Layanan" (difilter per role) + tombol "Semua", dan tab bawah Beranda / Layanan / Aktivitas / Profil.
-- Halaman pendukung: `/layanan` (semua layanan per kelompok), `/aktivitas` (20 reservasi terbaru), `/profil` (info akun + keluar).
-- Setelah login/daftar dan saat membuka `/`, pengguna kini diarahkan ke `/beranda`. Dashboard lengkap tetap di `/dashboard` (menu "Dashboard" di sidebar).
+**Kuitansi penagihan otomatis** — begitu invoice di-approve, nomor kuitansi diterbitkan otomatis (format `KP-00001-2026`) dan browser langsung diarahkan ke halaman kuitansi siap cetak (nama perusahaan, jumlah, terbilang, nomor invoice, tanggal jatuh tempo, kolom tanda tangan Finance). Bisa dicetak ulang kapan saja dari daftar AR (tombol "🧾 Kuitansi").
 
-## V.32 — Lepas dari Supabase: Postgres (Neon) + login sendiri + Vercel Blob
-- Database: query langsung ke Postgres lewat `pg` (`lib/db`). Pembungkus query meniru sintaks supabase-js, jadi ~86 file halaman/action TIDAK perlu ditulis ulang (import `@/lib/supabase/server` dipertahankan).
-- Login: email + password (bcrypt) dengan cookie sesi JWT httpOnly (`lib/auth`), menggantikan Supabase Auth. Env baru: `AUTH_SECRET`.
-- Logo properti: Vercel Blob (`BLOB_READ_WRITE_TOKEN`), menggantikan Supabase Storage.
-- Skema: `neon/00_shim.sql` meniru objek Supabase (auth.users, auth.uid, storage) agar `schema.sql` & migrasi lama jalan apa adanya. `npm run db:setup` menjalankan semuanya berurutan; `npm run user:create` membuat akun staf.
-- Dependensi: hapus `@supabase/*`; tambah `pg`, `jose`, `bcryptjs`, `@vercel/blob`. `package-lock.json` dihapus — jalankan `npm install` untuk membuatnya ulang.
-- PERHATIAN: aturan akses per role yang dulu dijaga Row Level Security di database kini hanya dijaga di sisi aplikasi (menu & sesi login). Akun Supabase lama tidak ikut terbawa (password tidak bisa dipindah) — buat ulang akun staf.
+Halaman **Accounts Receivable** utama sekarang hanya menampilkan invoice yang sudah di-approve (piutang resmi), dengan banner peringatan kalau ada yang masih menunggu approval.
 
-## V.31 — Menu Utama Cashier (16 sub menu standar PMS hotel)
-Menu **Cashier** baru, mengikuti struktur menu Cashier PMS hotel standar:
+**Migrasi database:** jalankan `supabase/migration_ar_approval.sql` di SQL Editor. Data AR lama otomatis dianggap approved (tidak hilang dari daftar).
 
-- **Baru (9 laporan):** Summary of Sales, Daily Room Sales, Income Analysis, Account Receivable Transfer Statement, Clerk Accountability, Guest Control Account, Guest Ledger, Room Count Sheet, Guest Transaction (Sort By Room / Sort By Cashier — satu halaman, dua mode).
-- **Baru + input data (2):** KeyCard Log Report & Room Card Deposit Report (tabel baru `keycard_log`, `room_card_deposit`).
-- **Memakai ulang halaman yang sudah ada:** Front Office Cashier Report (FO Cash Report), Daily Revenue Report (Departemen Sales), Room Statistic Report, Guest Bill Correction Report (Corrections).
+## V.31 — Bersih-bersih Menu Duplikat (audit menyeluruh, bukan cuma menu terbaru)
+Diminta khusus untuk cek ulang SELURUH struktur menu (bukan cuma yang barusan ditambah), cari href yang muncul dobel di menu yang sama:
+- **"Update Room Status"** dihapus dari Transaction — sudah ada menu **Housekeeping** sendiri ke halaman yang sama persis
+- **"Channel OTA"** dihapus dari Setup Awal — sudah ada menu **Channel Manager OTA** sendiri
+- **"F&B Menu Master"** dihapus dari Setup Awal — sudah ada di **F&B → Menu Master**
+- Setup Awal (tampilan Finance/Back Office): **Chart of Accounts, Data Vendor, Data Perusahaan (AR), Budget Bulanan** dihapus — semuanya sudah ada sebagai menu utama sendiri (General Ledger, Accounts Payable, Accounts Receivable, Budget) di tampilan yang sama. Tersisa cuma Master Kamar, jadi menu "Setup Awal" di tampilan Finance disederhanakan jadi link langsung "Master Kamar" (tidak perlu submenu untuk 1 item).
 
-Validasi: semua filter tanggal punya default aman; jumlah deposit wajib > 0; aksi settle deposit idempotent (hanya status `held`); nama tamu auto-terisi bila kamar in-house.
+Catatan: "Arrival List"/"Guest Check In" dan "Departure List"/"Guest Check Out" SENGAJA tidak digabung meski menuju halaman yang sama — ini meniru struktur asli PMS referensi yang memang memisahkan menu Transaction (aksi) dari Reception (monitoring/laporan) untuk tujuan yang berbeda.
 
-**Migrasi database:** jalankan `supabase/migration_cashier_menu.sql` di SQL Editor.
+## V.30 — Menu Cashier Lengkap (16 Sub-menu, standar PMS hotel internasional/nasional)
+Sesuai referensi menu Cashier (Summary of Sales s/d Room Card Deposit Report).
 
-## V.30 — Sub Menu Channel Manager OTA (standar Channel Manager hotel)
-Menu **Channel Manager OTA** yang tadinya 1 halaman panjang, sekarang dipecah jadi 6 sub menu mengikuti alur standar Channel Manager di industri hotel (Dashboard → Channels → Rates & Availability → Bookings → Calendar → Reports):
+**12 laporan baru dibuat**, 4 dipetakan ke laporan yang sudah ada (Front Office Cashier Report → FO Cash Report, Guest Bill Correction Report → yang sudah ada):
+1. Summary of Sales Report — ringkasan penjualan per kategori + kas masuk per metode bayar
+2. Daily Room Sales Report — rincian room charge per tanggal
+3. Income Analysis Report — aktual vs budget per akun revenue (pakai data Budget yang sudah ada)
+4. Account Receivable Transfer Statement — statement City Ledger per perusahaan
+5. Clerk Accountability Report — pertanggungjawaban kas per kasir/petugas
+6. Guest Controll Account — kontrol total saldo seluruh tamu in-house
+7. Guest Ledger Report — buku besar pembantu piutang tamu in-house
+8. Daily Revenue Report — revenue harian per departemen vs Month-to-Date
+9. Room Statistic Report (harian) — Occupancy/ADR/Double Occupancy per hari
+10. Room Count Sheet — hitung kamar per status x tipe (rekonsiliasi night audit)
+11. Guest Transaction (Sort By Room) — semua transaksi folio dikelompokkan per kamar
+12. Guest Transaction Report (Sort By Cashier) — semua transaksi folio dikelompokkan per petugas input
 
-- **Dashboard** (`/channel-manager`) — ringkasan: channel terhubung, booking pending, booking & revenue bulan berjalan, kedatangan mendatang.
-- **Channels** (`/channel-manager/channels`) — koneksi channel (webhook, secret), status aktif/nonaktif (kolom `is_active` yang sebelumnya ada di database tapi belum dipakai di UI), auto-approve.
-- **Rates & Availability** (`/channel-manager/rates`) — **baru**: atur rate & allotment (jatah kamar) per channel per tipe kamar, plus toggle buka/tutup jual. Tabel baru `ota_channel_rates`.
-- **Bookings** (`/channel-manager/bookings`) — approval queue, riwayat, simulasi booking (testing), dengan filter per channel.
-- **Calendar** (`/channel-manager/calendar`) — tape chart ketersediaan kamar 14 hari ke depan per tipe kamar + daftar kedatangan OTA.
-- **Reports** (`/channel-manager/reports`) — performa per channel (total/approved/rejected/pending & estimasi revenue) dengan filter rentang tanggal.
+**Fitur baru + tabel baru** (2 fitur ini sebelumnya sama sekali tidak ada di aplikasi):
+- **KeyCard Log Report** — pencatatan manual serah-terima kartu kamar (Issued/Returned/Lost/Reissued). ⚠️ Catatan jujur: ini pencatatan manual oleh staf, BUKAN integrasi hardware key-card encoder — aplikasi ini tidak terhubung ke mesin key-card fisik manapun.
+- **Room Card Deposit Report** — deposit kunci kamar (refundable), terpisah dari deposit tagihan yang sudah ada di Folio. Bisa terima & kembalikan deposit langsung dari halaman ini.
 
-**🔴 Bug dicegah saat pengerjaan ini:**
-- Highlight menu aktif di Sidebar sebelumnya pakai `pathname.startsWith(child.href)` polos — untuk menu dengan sub-halaman bertingkat (seperti Dashboard `/channel-manager` vs `/channel-manager/channels`), ini bisa membuat lebih dari satu item submenu menyala sekaligus. Diperbaiki jadi pencocokan berbasis batas path (`hrefBoundaryMatch`) + pilih match paling spesifik.
-- Semua input angka (rate, allotment) divalidasi (`isNaN`, harus ≥ 0, allotment harus bilangan bulat) sebelum disimpan — pesan error jelas menyebut tipe kamar mana yang salah, bukan error database mentah.
-- Kode channel unik: duplikat kode sekarang menampilkan pesan jelas, bukan error Postgres mentah.
-- Tombol Reject OTA booking sekarang idempotent (`.eq('status','pending')`) — klik dobel tidak menimbulkan efek ganda.
-- Tanggal di kalender dihitung dari komponen tanggal lokal (bukan `toISOString`) supaya tidak geser satu hari kalau server tidak di zona waktu UTC.
-- Filter tanggal di halaman Reports divalidasi formatnya; input rusak/`end < start` otomatis jatuh ke default, tidak membuat laporan error.
+**Dirapikan:** "FO Cash Report" & "Guest Bill Correction" dihapus dari menu Laporan (sekarang di Cashier, menghindari menu dobel) — berlaku di menu Front Office maupun Back Office (Finance).
 
-**Migrasi database:** jalankan `supabase/migration_channel_manager_rates.sql` di SQL Editor (setelah migrasi sebelumnya, termasuk V.29).
+**Migrasi database:** jalankan `supabase/migration_cashier_menu.sql` (tabel `key_deposits` & `keycard_logs`).
 
 ## V.29 — Menu Reception (standar PMS hotel) + Perbaikan Bug Cancel/No-Show
 Sesuai referensi menu utama standar PMS (System/Setup/Transaction/**Reception**/Cashier/Report/Closing).
@@ -255,3 +266,11 @@ Setelah perbaikan ini, audit ulang dijalankan dan **seluruh operasi tulis di kod
 
 ## V.1
 - Rilis awal: Login multi-role, Reservasi (booking/check-in/check-out), Housekeeping, Billing/Folio, Master Kamar, Budget, Night Audit Report dasar.
+
+
+## V35 Production Hardened
+- Atomic F&B direct/room settlement
+- Immutable posted GL with reversal workflow
+- Tax/service charge separated from revenue
+- Atomic checkout balance validation
+- Business-date indexes and settlement locks

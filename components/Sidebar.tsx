@@ -1,19 +1,16 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { logoutAction } from '@/lib/auth/actions';
+import { createClient } from '@/lib/supabase/client';
 import { APP_VERSION } from '@/lib/version';
-import { hasAccess, isFullAccess } from '@/lib/access';
 
 type NavChild = { href: string; label: string };
 type NavItem = { href: string; label: string; icon: string; roles: string[]; children?: NavChild[] };
 
 const FRONT_OFFICE_NAV: NavItem[] = [
-  { href: '/beranda', label: 'Beranda', icon: '🏠', roles: ['front_office','fnb','housekeeping','finance'] },
-  { href: '/pengguna', label: 'Manajemen Pengguna', icon: '🔐', roles: [] }, // hanya Owner/GM/Admin
   { href: '/dashboard', label: 'Dashboard', icon: '🏨', roles: ['admin','front_office','fnb','housekeeping','finance'] },
   {
     // Menu "Reception" — dirapikan sesuai standar PMS hotel (System/Setup/
@@ -40,6 +37,29 @@ const FRONT_OFFICE_NAV: NavItem[] = [
     ]
   },
   {
+    // Menu "Cashier" — laporan kasir & akuntansi front office, sesuai standar
+    // PMS hotel (Summary of Sales, Guest Ledger, Clerk Accountability, dst).
+    href: '/reports/sales-summary', label: 'Cashier', icon: '💵', roles: ['admin','front_office','finance'],
+    children: [
+      { href: '/reports/sales-summary', label: 'Summary of Sales Report' },
+      { href: '/reports/daily-room-sales', label: 'Daily Room Sales Report' },
+      { href: '/reports/shift-closing', label: 'Front Office Cashier Report' },
+      { href: '/reports/income-analysis', label: 'Income Analysis Report' },
+      { href: '/reports/ar-statement', label: 'Account Receivable Transfer Statement' },
+      { href: '/reports/clerk-accountability', label: 'Clerk Accountability Report' },
+      { href: '/reports/guest-control-account', label: 'Guest Controll Account' },
+      { href: '/reports/guest-ledger', label: 'Guest Ledger Report' },
+      { href: '/reports/daily-revenue', label: 'Daily Revenue Report' },
+      { href: '/reports/room-statistic-daily', label: 'Room Statistic Report' },
+      { href: '/reports/room-count-sheet', label: 'Room Count Sheet' },
+      { href: '/reports/corrections', label: 'Guest Bill Correction Report' },
+      { href: '/reports/transactions-by-room', label: 'Guest Transaction (Sort By Room)' },
+      { href: '/reports/transactions-by-cashier', label: 'Guest Transaction Report (Sort By Cashier)' },
+      { href: '/reports/keycard-log', label: 'KeyCard Log Report' },
+      { href: '/reports/room-card-deposit', label: 'Room Card Deposit Report' }
+    ]
+  },
+  {
     href: '/front-desk', label: 'Transaction', icon: '💼', roles: ['admin','front_office','fnb'],
     children: [
       { href: '/reservations/new', label: 'Room Reservation' },
@@ -52,51 +72,11 @@ const FRONT_OFFICE_NAV: NavItem[] = [
       { href: '/fnb/pos?outlet=Lounge', label: 'Lounge' },
       { href: '/fnb/pos?outlet=Banquet', label: 'Banquet' },
       { href: '/fnb/pos?outlet=Minibar', label: 'Minibar' },
-      { href: '/fnb/pos?outlet=Laundry', label: 'Laundry' },
-      { href: '/housekeeping', label: 'Update Room Status' }
-    ]
-  },
-  {
-    // Menu "Cashier" — mengikuti struktur menu Cashier PMS hotel standar.
-    // Beberapa item memakai ulang halaman yang sudah ada (FO Cash Report,
-    // Departemen Sales, Room Statistic, Corrections) supaya tidak ada data/halaman ganda.
-    href: '/reports/summary-of-sales', label: 'Cashier', icon: '💰', roles: ['admin','front_office','finance'],
-    children: [
-      { href: '/reports/summary-of-sales', label: 'Summary of Sales Report' },
-      { href: '/reports/daily-room-sales', label: 'Daily Room Sales Report' },
-      { href: '/reports/shift-closing', label: 'Front Office Cashier Report' },
-      { href: '/reports/income-analysis', label: 'Income Analysis Report' },
-      { href: '/reports/ar-transfer-statement', label: 'Account Receivable Transfer Statement' },
-      { href: '/reports/clerk-accountability', label: 'Clerk Accountability Report' },
-      { href: '/reports/guest-control-account', label: 'Guest Control Account' },
-      { href: '/reports/guest-ledger', label: 'Guest Ledger Report' },
-      { href: '/reports/department-sales', label: 'Daily Revenue Report' },
-      { href: '/reports/room-statistics', label: 'Room Statistic Report' },
-      { href: '/reports/room-count-sheet', label: 'Room Count Sheet' },
-      { href: '/reports/corrections', label: 'Guest Bill Correction Report' },
-      { href: '/reports/guest-transactions?sort=room', label: 'Guest Transaction (Sort By Room)' },
-      { href: '/reports/guest-transactions?sort=cashier', label: 'Guest Transaction Report (Sort By Cashier)' },
-      { href: '/cashier/keycard-log', label: 'KeyCard Log Report' },
-      { href: '/cashier/room-card-deposit', label: 'Room Card Deposit Report' }
+      { href: '/fnb/pos?outlet=Laundry', label: 'Laundry' }
     ]
   },
   { href: '/reservations', label: 'Reservasi', icon: '📖', roles: ['admin','front_office'] },
-  {
-    // Menu "Channel Manager OTA" — dipecah jadi sub menu sesuai alur standar
-    // Channel Manager di PMS hotel: Dashboard (ringkasan) -> Channels (koneksi
-    // OTA) -> Rates & Availability/ARI (rate & jatah kamar per channel) ->
-    // Bookings (approval booking masuk) -> Calendar (tape chart ketersediaan) ->
-    // Reports (performa per channel).
-    href: '/channel-manager', label: 'Channel Manager OTA', icon: '🌐', roles: ['admin','front_office'],
-    children: [
-      { href: '/channel-manager', label: 'Dashboard' },
-      { href: '/channel-manager/channels', label: 'Channels' },
-      { href: '/channel-manager/rates', label: 'Rates & Availability' },
-      { href: '/channel-manager/bookings', label: 'Bookings' },
-      { href: '/channel-manager/calendar', label: 'Calendar' },
-      { href: '/channel-manager/reports', label: 'Reports' }
-    ]
-  },
+  { href: '/channel-manager', label: 'Channel Manager OTA', icon: '🌐', roles: ['admin','front_office'] },
   {
     href: '/fnb/pos', label: 'F&B', icon: '🍽️', roles: ['admin','fnb','front_office'],
     children: [
@@ -108,33 +88,56 @@ const FRONT_OFFICE_NAV: NavItem[] = [
   {
     href: '/laporan', label: 'Laporan', icon: '📊', roles: ['admin','front_office','fnb','finance'],
     children: [
-      { href: '/reports/shift-closing', label: 'FO Cash Report' },
       { href: '/reports/night-audit', label: 'Night Audit Report' },
-      { href: '/reports/department-sales', label: 'Departemen Sales' },
-      { href: '/reports/corrections', label: 'Guest Bill Correction' }
+      { href: '/reports/department-sales', label: 'Departemen Sales' }
     ]
   },
   {
     href: '/setup', label: 'Setup Awal', icon: '⚙️', roles: ['admin'],
     children: [
       { href: '/rooms', label: 'Master Kamar' },
-      { href: '/fnb/menu', label: 'F&B Menu Master' },
       { href: '/gl', label: 'Chart of Accounts' },
       { href: '/ap', label: 'Data Vendor' },
       { href: '/ar', label: 'Data Perusahaan (AR)' },
       { href: '/budget', label: 'Budget Bulanan' },
-      { href: '/shifts', label: 'Shift Kasir' },
-      { href: '/channel-manager', label: 'Channel OTA' }
+      { href: '/shifts', label: 'Shift Kasir' }
     ]
   }
 ];
 
 const BACK_OFFICE_NAV: NavItem[] = [
-  { href: '/beranda', label: 'Beranda', icon: '🏠', roles: ['admin','finance'] },
   { href: '/dashboard', label: 'Dashboard', icon: '🏨', roles: ['admin','finance'] },
   { href: '/ap', label: 'Accounts Payable', icon: '📤', roles: ['admin','finance'] },
-  { href: '/ar', label: 'Accounts Receivable', icon: '📥', roles: ['admin','finance'] },
+  {
+    href: '/ar', label: 'Accounts Receivable', icon: '📥', roles: ['admin','finance'],
+    children: [
+      { href: '/ar', label: 'Daftar Piutang' },
+      { href: '/ar/approval', label: 'Kontrol Approve AR (City Ledger)' },
+      { href: '/ar/print', label: 'Cetak AR Listing' }
+    ]
+  },
   { href: '/general-cashier', label: 'General Cashier', icon: '🏦', roles: ['admin','finance'] },
+  {
+    href: '/reports/sales-summary', label: 'Cashier', icon: '💵', roles: ['admin','finance'],
+    children: [
+      { href: '/reports/sales-summary', label: 'Summary of Sales Report' },
+      { href: '/reports/daily-room-sales', label: 'Daily Room Sales Report' },
+      { href: '/reports/shift-closing', label: 'Front Office Cashier Report' },
+      { href: '/reports/income-analysis', label: 'Income Analysis Report' },
+      { href: '/reports/ar-statement', label: 'Account Receivable Transfer Statement' },
+      { href: '/reports/clerk-accountability', label: 'Clerk Accountability Report' },
+      { href: '/reports/guest-control-account', label: 'Guest Controll Account' },
+      { href: '/reports/guest-ledger', label: 'Guest Ledger Report' },
+      { href: '/reports/daily-revenue', label: 'Daily Revenue Report' },
+      { href: '/reports/room-statistic-daily', label: 'Room Statistic Report' },
+      { href: '/reports/room-count-sheet', label: 'Room Count Sheet' },
+      { href: '/reports/corrections', label: 'Guest Bill Correction Report' },
+      { href: '/reports/transactions-by-room', label: 'Guest Transaction (Sort By Room)' },
+      { href: '/reports/transactions-by-cashier', label: 'Guest Transaction Report (Sort By Cashier)' },
+      { href: '/reports/keycard-log', label: 'KeyCard Log Report' },
+      { href: '/reports/room-card-deposit', label: 'Room Card Deposit Report' }
+    ]
+  },
   {
     href: '/gl', label: 'General Ledger', icon: '📊', roles: ['admin','finance'],
     children: [
@@ -147,23 +150,12 @@ const BACK_OFFICE_NAV: NavItem[] = [
   {
     href: '/laporan', label: 'Laporan', icon: '📊', roles: ['admin','finance'],
     children: [
-      { href: '/reports/shift-closing', label: 'FO Cash Report' },
       { href: '/reports/night-audit', label: 'Night Audit Report' },
       { href: '/reports/department-sales', label: 'Departemen Sales' },
-      { href: '/reports/monthly', label: 'Laporan Bulanan' },
-      { href: '/reports/corrections', label: 'Guest Bill Correction' }
+      { href: '/reports/monthly', label: 'Laporan Bulanan' }
     ]
   },
-  {
-    href: '/setup', label: 'Setup Awal', icon: '⚙️', roles: ['admin','finance'],
-    children: [
-      { href: '/rooms', label: 'Master Kamar' },
-      { href: '/gl', label: 'Chart of Accounts' },
-      { href: '/ap', label: 'Data Vendor' },
-      { href: '/ar', label: 'Data Perusahaan (AR)' },
-      { href: '/budget', label: 'Budget Bulanan' }
-    ]
-  }
+  { href: '/rooms', label: 'Master Kamar', icon: '🚪', roles: ['admin','finance'] }
 ];
 
 export default function Sidebar({
@@ -182,28 +174,30 @@ export default function Sidebar({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
-  const property = propertyProp ?? null;
+  const supabase = createClient();
+  const [property, setProperty] = useState<{ name: string; logo_url: string | null } | null>(propertyProp);
+
+  useEffect(() => {
+    // Fallback only: if a page hasn't been updated to pass the `property` prop yet,
+    // keep the old client-side fetch so nothing breaks. Once every page passes
+    // `property`, this effect never runs (propertyProp is already set).
+    if (propertyProp) { setProperty(propertyProp); return; }
+    let active = true;
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data: profile } = await supabase.from('profiles').select('property_id').eq('id', user.id).single();
+      if (!profile?.property_id) return;
+      const { data: prop } = await supabase.from('properties').select('name, logo_url').eq('id', profile.property_id).single();
+      if (active && prop) setProperty(prop);
+    })();
+    return () => { active = false; };
+  }, [propertyProp]);
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-  // Cocokkan path secara "boundary-aware" (bukan startsWith polos) supaya menu
-  // seperti '/channel-manager' (Dashboard) tidak ikut menyala di semua sub-halaman
-  // seperti '/channel-manager/channels', '/channel-manager/rates', dst.
-  function hrefBoundaryMatch(href: string) {
-    const clean = href.split('#')[0].split('?')[0];
-    if (!clean) return false;
-    return pathname === clean || pathname.startsWith(clean.endsWith('/') ? clean : `${clean}/`);
-  }
-  // Kalau beberapa child cocok sekaligus (mis. Dashboard '/channel-manager' dan
-  // Channels '/channel-manager/channels' sama-sama "mengandung" path aktif),
-  // yang dianggap aktif adalah yang hrefnya paling spesifik (paling panjang).
-  function bestMatchingChild(item: NavItem): NavChild | null {
-    const matches = item.children?.filter((c) => hrefBoundaryMatch(c.href)) ?? [];
-    if (matches.length === 0) return null;
-    return matches.reduce((best, c) => (c.href.length > best.href.length ? c : best));
-  }
   function isChildActive(item: NavItem) {
-    return bestMatchingChild(item) !== null;
+    return item.children?.some((c) => pathname.startsWith(c.href)) ?? false;
   }
   function isExpanded(item: NavItem) {
     return expanded[item.label] ?? isChildActive(item);
@@ -212,7 +206,7 @@ export default function Sidebar({
     setExpanded((prev) => ({ ...prev, [label]: !(prev[label] ?? false) }));
   }
 
-  const canSeeBackOffice = isFullAccess(role) || role === 'finance';
+  const canSeeBackOffice = role === 'admin' || role === 'finance';
   const requestedView = searchParams.get('view');
   const view: 'front' | 'back' =
     requestedView === 'back' || requestedView === 'front'
@@ -224,7 +218,7 @@ export default function Sidebar({
   const nav = view === 'back' ? BACK_OFFICE_NAV : FRONT_OFFICE_NAV;
 
   async function logout() {
-    await logoutAction();
+    await supabase.auth.signOut();
     router.push('/login');
     router.refresh();
   }
@@ -273,7 +267,7 @@ export default function Sidebar({
 
       <nav className="flex-1 px-3 space-y-1 overflow-y-auto">
         {nav
-          .filter((item) => hasAccess(role, item.roles))
+          .filter((item) => item.roles.includes(role))
           .map((item) => {
             const parentHighlighted = pathname.startsWith(item.href) || isChildActive(item);
             const hasChildren = !!item.children?.length;
@@ -304,7 +298,7 @@ export default function Sidebar({
                 {hasChildren && open && (
                   <div className="ml-4 mt-1 mb-1 pl-3 border-l border-white/15 space-y-0.5">
                     {item.children!.map((child) => {
-                      const childActive = bestMatchingChild(item) === child;
+                      const childActive = pathname.startsWith(child.href);
                       return (
                         <Link
                           key={child.href + child.label}
