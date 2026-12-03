@@ -77,9 +77,12 @@ export default async function FolioPage({ params }: { params: { reservationId: s
 
   // TYPE FIX: sebelumnya billGroups bertipe unknown[] sehingga `key={g}` gagal compile.
   // Sekarang dipaksa menjadi number[] dan diurutkan secara numerik (bukan alfabet).
-  const billGroups: number[] = Array.from(
-    new Set((items ?? []).map((i: any) => Number(i.bill_group ?? 1)))
-  ).sort((a, b) => a - b);
+  const billGroups: number[] = [];
+  ((items ?? []) as any[]).forEach((i: any) => {
+    const g = Number(i.bill_group ?? 1);
+    if (!billGroups.includes(g)) billGroups.push(g);
+  });
+  billGroups.sort((a, b) => a - b);
 
   const svcRate = items && items.length ? (totalService / (totalGross || 1)) * 100 : 0;
   const taxRate = items && items.length ? (totalTax / ((totalGross + totalService) || 1)) * 100 : 0;
